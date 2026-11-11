@@ -13,7 +13,7 @@ public sealed class AdyenPaymentReferencesTests
     [Fact]
     public void PrefixLength_TheConstant_IsTheLengthOfThePrefix()
     {
-        Assert.Equal(AdyenPaymentReferences.Prefix.Length, AdyenPaymentReferences.PrefixLength);
+        Assert.Equal(AdyenPaymentReferences.PrefixLength, AdyenPaymentReferences.Prefix.Length);
         Assert.Equal(
             AdyenPaymentReferences.MaxReferenceLength,
             AdyenPaymentReferences.Prefix.Length + AdyenPaymentReferences.MaxOrderNumberLength);
