@@ -100,4 +100,10 @@ internal enum AdyenFailureKind
     /// Adyen did not accept the refund request.
     /// </summary>
     RefundNotAccepted = 19,
+
+    /// <summary>
+    /// The payment is older than the plugin keeps a payment reference for, so the reference is gone and the refund
+    /// cannot be made from here.
+    /// </summary>
+    PaymentReferenceExpired = 20,
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Hostpanel.Sdk.Plugins.Payment;
@@ -15,6 +16,12 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Infrastructure;
 /// </summary>
 public sealed class AdyenApiClientTests
 {
+    /// <summary>
+    /// The number of bytes the client reads in one step, which is how far past the limit it can have read when it gives
+    /// up.
+    /// </summary>
+    private const int ReadStepBytes = 8192;
+
     /// <summary>
     /// The euro, the currency of every request in these tests.
     /// </summary>
@@ -288,6 +295,7 @@ public sealed class AdyenApiClientTests
         Assert.Equal(HttpStatusCode.UnprocessableEntity, error.HttpStatus);
         Assert.Equal("905", error.ErrorCode);
         Assert.Equal("Adyen GetPaymentLink failed: HttpStatus, HTTP 422, error code 905.", error.Message);
+        Assert.NotEmpty(_logger.Entries);
         Assert.All(
             _logger.Entries,
             entry => Assert.DoesNotContain(GatewayHarness.TestApiKey, entry.Message, StringComparison.Ordinal));
@@ -383,6 +391,117 @@ public sealed class AdyenApiClientTests
         var read = await TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None);
 
         Assert.Equal(AdyenSamples.LinkId, read.Id);
+    }
+
+    /// <summary>
+    /// An answer that does not say its length is read in steps and given up on as soon as it passes the limit, so the
+    /// plugin never pulls more than the limit and one step off the wire.
+    /// </summary>
+    /// <param name="status">The HTTP status of the oversized answer.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task GetPaymentLinkAsync_AnAnswerOfUnknownLengthOverTheLimit_IsAbandonedAtTheLimit(
+        HttpStatusCode status)
+    {
+        var body = new ChunkedStream(4L * AdyenApiClient.MaxResponseBytes);
+        var content = new StreamContent(body);
+        Assert.Null(content.Headers.ContentLength);
+        _handler.ReplyWithContent(HttpMethod.Get, AdyenSamples.TestLinkPath, status, content);
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.UnreadableAnswer, error.Kind);
+        Assert.Equal(status, error.HttpStatus);
+        Assert.True(
+            body.Produced <= AdyenApiClient.MaxResponseBytes + ReadStepBytes,
+            $"The client pulled {body.Produced} bytes off the wire before it gave up.");
+    }
+
+    /// <summary>
+    /// An answer that announces more than the limit is refused without a byte of its body being read.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_AnAnswerThatAnnouncesMoreThanTheLimit_IsRefusedUnread()
+    {
+        var body = new ChunkedStream(AdyenApiClient.MaxResponseBytes + 1L);
+        var content = new StreamContent(body);
+        content.Headers.ContentLength = AdyenApiClient.MaxResponseBytes + 1L;
+        _handler.ReplyWithContent(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, content);
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.UnreadableAnswer, error.Kind);
+        Assert.Equal(0, body.Produced);
+    }
+
+    /// <summary>
+    /// An answer that does not say which address it came from cannot be vouched for and is refused.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_AnAnswerWithoutItsAddress_IsRefused()
+    {
+        _handler.ReplyWithoutAddress(HttpMethod.Get, AdyenSamples.TestLinkPath, AdyenSamples.Link());
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.RedirectedAway, error.Kind);
+    }
+
+    /// <summary>
+    /// An error code that is too long or is not a plain token is dropped: it is in no message, log line or exception
+    /// property, and only the status is reported.
+    /// </summary>
+    /// <param name="code">The code in the error body.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("99999999999999999999999999999999999999999999999999")]
+    [InlineData("905 injected text")]
+    [InlineData("<script>alert(1)</script>")]
+    [InlineData("905\nforged log line")]
+    public async Task GetPaymentLinkAsync_AnErrorCodeThatIsNotAShortToken_IsDropped(string code)
+    {
+        _handler.Reply(
+            HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.UnprocessableEntity, AdyenSamples.Error(code));
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Null(error.ErrorCode);
+        Assert.Equal("Adyen GetPaymentLink failed: HttpStatus, HTTP 422.", error.Message);
+        Assert.NotEmpty(_logger.Entries);
+        Assert.All(
+            _logger.Entries,
+            entry => Assert.DoesNotContain("905", entry.Message, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The time of the last status change is read when it is a date, and is missing when it is not.
+    /// </summary>
+    /// <param name="updatedAt">The member as Adyen wrote it.</param>
+    /// <param name="expectedUtc">The expected time in UTC, or <see langword="null"/> for none.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("2026-07-01T10:15:30+02:00", "2026-07-01T08:15:30Z")]
+    [InlineData("yesterday", null)]
+    public async Task GetPaymentLinkAsync_TheUpdateTime_IsReadOnlyWhenItIsADate(string updatedAt, string? expectedUtc)
+    {
+        var link = AdyenSamples.Link(updatedAt: updatedAt);
+        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, link);
+
+        var read = await TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None);
+
+        DateTimeOffset? expected = expectedUtc is null
+            ? null
+            : DateTimeOffset.Parse(expectedUtc, CultureInfo.InvariantCulture);
+
+        Assert.Equal(expected, read.UpdatedAt);
     }
 
     /// <summary>

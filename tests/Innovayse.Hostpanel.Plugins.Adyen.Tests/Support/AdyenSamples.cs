@@ -105,6 +105,7 @@ internal static class AdyenSamples
     /// <param name="currency">The currency code.</param>
     /// <param name="reference">The merchant reference.</param>
     /// <param name="url">The payment page address.</param>
+    /// <param name="updatedAt">The time of the last status change as ISO 8601 text, or <see langword="null"/>.</param>
     /// <returns>The JSON text.</returns>
     public static string Link(
         string status = "completed",
@@ -112,11 +113,13 @@ internal static class AdyenSamples
         string amountJson = "1050",
         string currency = "EUR",
         string reference = Reference,
-        string url = PageUrl)
+        string url = PageUrl,
+        string? updatedAt = null)
     {
-        return $$$"""
+        var updated = updatedAt is null ? string.Empty : $",\"updatedAt\":\"{updatedAt}\"";
+        return $$"""
             {"id":"{{{id}}}","status":"{{{status}}}","url":"{{{url}}}","reference":"{{{reference}}}",
-             "merchantAccount":"AcmeTest","amount":{"currency":"{{{currency}}}","value":{{{amountJson}}}}}
+             "merchantAccount":"AcmeTest","amount":{"currency":"{{{currency}}}","value":{{{amountJson}}}}{{{updated}}}}
             """;
     }
 

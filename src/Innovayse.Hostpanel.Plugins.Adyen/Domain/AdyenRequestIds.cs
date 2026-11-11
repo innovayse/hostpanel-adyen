@@ -4,6 +4,12 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Domain;
 /// Builds the idempotency keys Adyen deduplicates a create-link or refund call by. Adyen accepts a key of at most 64
 /// characters, which is exactly the length of a SHA-256 digest in hexadecimal, so a key is the digest alone.
 /// </summary>
+/// <remarks>
+/// Adyen answers a repeat of a key with the answer of the first call, but keeps a key only for 7 to 14 days after its
+/// first submission (Adyen's documentation of API idempotency). A call repeated after that is a new call. A key is
+/// therefore only a guard for a retry: it never replaces a unique order number, which the host's contract promises per
+/// attempt (see <see cref="ForPaymentLink"/>).
+/// </remarks>
 internal static class AdyenRequestIds
 {
     /// <summary>
@@ -28,6 +34,12 @@ internal static class AdyenRequestIds
     /// reference or return address is a new key and never gets an earlier link back. The full digest is used and
     /// nothing is cut off.
     /// </summary>
+    /// <remarks>
+    /// The same body inside the lifetime of the key returns the first link, even when that link has expired or been
+    /// expired since. This relies on the host's contract that the order number of a payment instruction is unique per
+    /// attempt, so two attempts never send the same body; a host that repeats an instruction word for word gets the
+    /// earlier link back until Adyen forgets the key.
+    /// </remarks>
     /// <param name="requestBody">The JSON body of the create call.</param>
     /// <returns>The key.</returns>
     public static string ForPaymentLink(string requestBody)
@@ -38,6 +50,7 @@ internal static class AdyenRequestIds
     /// <summary>
     /// Builds a key for one refund. It is new on every call: two refunds of the same amount are both legitimate.
     /// </summary>
+    /// <remarks>It protects nothing against a retry, since no call shares it; only the host's refund id does.</remarks>
     /// <returns>The key.</returns>
     public static string ForRefund()
     {
@@ -47,7 +60,8 @@ internal static class AdyenRequestIds
     /// <summary>
     /// Builds the key for a refund from the host's stable refund id. The host reuses the id on every retry of one
     /// refund and gives another refund another id, so a retry returns the first refund instead of making a second one.
-    /// The id is digested whole, never cut, so two ids that share a beginning stay two operations.
+    /// The id is digested whole, never cut, so two ids that share a beginning stay two operations. Adyen forgets the
+    /// key after 7 to 14 days (see the remarks of the class), after which a retry is a new refund request.
     /// </summary>
     /// <param name="refundId">The host's refund id, opaque ASCII of at most 64 characters.</param>
     /// <returns>The key.</returns>

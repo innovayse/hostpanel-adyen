@@ -19,13 +19,18 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Domain;
 /// The link amount in minor units, or <see langword="null"/> when it is missing, is not a whole number that fits a
 /// <see langword="long"/>, or is not above zero. It is never rounded or scaled.
 /// </param>
+/// <param name="UpdatedAt">
+/// When the status of the link last changed, which for a completed link is when it was paid, or
+/// <see langword="null"/> when Adyen gave none or it does not read as a date.
+/// </param>
 internal sealed record AdyenPaymentLink(
     string? Id,
     string? Status,
     string? Url,
     string? Reference,
     string? CurrencyCode,
-    long? AmountMinor)
+    long? AmountMinor,
+    DateTimeOffset? UpdatedAt = null)
 {
     /// <summary>
     /// Tells whether this answer is for the link that was asked about. Every use of an answer checks it first, so an

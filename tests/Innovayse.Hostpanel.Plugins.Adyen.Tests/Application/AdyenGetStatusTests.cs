@@ -18,8 +18,8 @@ public sealed class AdyenGetStatusTests
     /// The warning written when a final answer does not check out, for the sample link.
     /// </summary>
     private const string UnusableWarning =
-        "Adyen payment link PL1A2B3C4D5E6F7A8B reports a final state but its id, currency or amount does not check "
-        + "out, so it is reported as pending";
+        "Adyen payment link PL1A2B3C4D5E6F7A8B reports a final state but its id, currency or amount does not check out,"
+        + " so it is reported as pending";
 
     /// <summary>
     /// Builds a harness whose fake Adyen answers the sample link with the given JSON.
@@ -118,6 +118,64 @@ public sealed class AdyenGetStatusTests
         Assert.Equal(GatewayPaymentState.Pending, result.State);
         Assert.Null(result.TransactionId);
         Assert.Null(result.AmountMinor);
+    }
+
+    /// <summary>
+    /// The status text the host is given is the documented word of an open status, and the plugin's own word for any
+    /// other, so what Adyen sent in a status that is not documented never reaches the host.
+    /// </summary>
+    /// <param name="status">The Adyen status word.</param>
+    /// <param name="expected">The text the host is given.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("active", "active")]
+    [InlineData("paymentPending", "paymentPending")]
+    [InlineData("something_new", "unknown")]
+    [InlineData("COMPLETED", "unknown")]
+    [InlineData("a secret that Adyen should never have put here", "unknown")]
+    public async Task GetStatusAsync_AnOpenOrUnknownStatus_GivesTheHostADocumentedWordOnly(
+        string status, string expected)
+    {
+        var harness = HarnessAnswering(AdyenSamples.Link(status));
+
+        var result = await ReadAsync(harness);
+
+        Assert.Equal(expected, result.RawStatus);
+    }
+
+    /// <summary>
+    /// An expired link reports the documented word too.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetStatusAsync_AnExpiredLink_GivesTheHostTheDocumentedWord()
+    {
+        var harness = HarnessAnswering(AdyenSamples.Link("expired"));
+
+        var result = await ReadAsync(harness);
+
+        Assert.Equal("expired", result.RawStatus);
+    }
+
+    /// <summary>
+    /// An unknown link is declined with the error code Adyen gave when it is a short token, and with none when it is
+    /// not, so a body that is not a code never reaches the host.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetStatusAsync_AnUnknownLinkWithAnOddErrorCode_IsDeclinedWithNoText()
+    {
+        var harness = new GatewayHarness();
+        harness.Handler.Reply(
+            HttpMethod.Get,
+            AdyenSamples.TestLinkPath,
+            HttpStatusCode.NotFound,
+            AdyenSamples.Error(new string('9', 200)));
+
+        var result = await ReadAsync(harness);
+
+        Assert.Equal(GatewayPaymentState.Declined, result.State);
+        Assert.Null(result.RawStatus);
     }
 
     /// <summary>

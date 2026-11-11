@@ -6,8 +6,8 @@ using Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Application;
 
 /// <summary>
-/// What the plugin keeps in its store: one entry per payment of its own, an index that lets old entries go, and a
-/// ceiling below the host's quota, so the store can never grow without limit.
+/// What the plugin keeps in its store: one entry per payment of its own, an index that lets old entries go, a ceiling
+/// below the host's quota, and a write order and a single writer that keep the entries and the index in step.
 /// </summary>
 public sealed class AdyenPaymentReferenceStoreTests
 {
@@ -15,6 +15,16 @@ public sealed class AdyenPaymentReferenceStoreTests
     /// The store key of the index, as the plugin writes it.
     /// </summary>
     private const string IndexKey = "adyen:psp-index";
+
+    /// <summary>
+    /// The most characters the host allows in one stored value.
+    /// </summary>
+    private const int HostMaxValueLength = 65536;
+
+    /// <summary>
+    /// The number of keys the host allows by default.
+    /// </summary>
+    private const int HostDefaultMaxKeys = 1000;
 
     /// <summary>
     /// The store the plugin writes to.
@@ -27,15 +37,6 @@ public sealed class AdyenPaymentReferenceStoreTests
     private readonly FixedTimeProvider _clock = new();
 
     /// <summary>
-    /// Builds the object under test over the store and the clock.
-    /// </summary>
-    /// <returns>The reference store.</returns>
-    private AdyenPaymentReferenceStore Create()
-    {
-        return new AdyenPaymentReferenceStore(_store, _clock);
-    }
-
-    /// <summary>
     /// Builds the merchant reference of the nth payment.
     /// </summary>
     /// <param name="number">The number.</param>
@@ -43,6 +44,24 @@ public sealed class AdyenPaymentReferenceStoreTests
     private static string ReferenceOf(int number)
     {
         return AdyenPaymentReferences.ForOrder("INV-" + number);
+    }
+
+    /// <summary>
+    /// Gets the time the clock starts at, in seconds since the epoch.
+    /// </summary>
+    /// <returns>The seconds.</returns>
+    private static long StartSeconds()
+    {
+        return new DateTimeOffset(2026, 11, 12, 10, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+    }
+
+    /// <summary>
+    /// Builds the object under test over the store and the clock.
+    /// </summary>
+    /// <returns>The reference store.</returns>
+    private AdyenPaymentReferenceStore Create()
+    {
+        return new AdyenPaymentReferenceStore(_store, _clock);
     }
 
     /// <summary>
@@ -56,9 +75,23 @@ public sealed class AdyenPaymentReferenceStoreTests
 
         Assert.Equal(AdyenRecordOutcome.Recorded, outcome);
         Assert.Equal("psp-1", _store.Values[AdyenPaymentReferences.KeyFor(ReferenceOf(1))]);
-        var expectedTime = new DateTimeOffset(2026, 11, 12, 10, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
-        Assert.Equal($"{AdyenPaymentReferences.DigestOf(ReferenceOf(1))};{expectedTime}", _store.Values[IndexKey]);
+        Assert.Equal($"{AdyenPaymentReferences.DigestOf(ReferenceOf(1))};{StartSeconds()}", _store.Values[IndexKey]);
         Assert.Equal(2, _store.Values.Count);
+    }
+
+    /// <summary>
+    /// The index that names an entry is written before the entry, so a failed write never leaves an entry nothing
+    /// lists.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RecordAsync_ANewPayment_WritesTheIndexBeforeTheEntry()
+    {
+        await Create().RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None);
+
+        Assert.Equal(
+            new[] { "set " + IndexKey, "set " + AdyenPaymentReferences.KeyFor(ReferenceOf(1)) },
+            _store.Operations);
     }
 
     /// <summary>
@@ -120,28 +153,29 @@ public sealed class AdyenPaymentReferenceStoreTests
     }
 
     /// <summary>
-    /// When every entry has aged out and the payment is already recorded, the empty index is removed and not written
-    /// empty.
+    /// An old entry is removed before the index stops naming it, so a failure in between leaves a line that names
+    /// nothing and never an entry that nothing names.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task RecordAsync_EveryEntryAgedOut_RemovesTheIndexInsteadOfWritingItEmpty()
+    public async Task RecordAsync_AnAgedEntry_IsRemovedBeforeTheIndexStopsNamingIt()
     {
         var references = Create();
         await references.RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None);
         _clock.Advance(AdyenPaymentReferenceStore.Retention);
-        await _store.SetAsync(AdyenPaymentReferences.KeyFor(ReferenceOf(9)), "psp-9", CancellationToken.None);
+        var operationsBefore = _store.Operations.Count;
 
-        var outcome = await references.RecordAsync(ReferenceOf(9), "psp-9", CancellationToken.None);
+        await references.RecordAsync(ReferenceOf(2), "psp-2", CancellationToken.None);
 
-        Assert.Equal(AdyenRecordOutcome.AlreadyRecorded, outcome);
-        Assert.False(_store.Values.ContainsKey(IndexKey));
-        Assert.False(_store.Values.ContainsKey(AdyenPaymentReferences.KeyFor(ReferenceOf(1))));
+        var since = _store.Operations.Skip(operationsBefore).ToList();
+        Assert.Equal("remove " + AdyenPaymentReferences.KeyFor(ReferenceOf(1)), since[0]);
+        Assert.Equal("set " + IndexKey, since[1]);
+        Assert.Equal("set " + AdyenPaymentReferences.KeyFor(ReferenceOf(2)), since[2]);
     }
 
     /// <summary>
-    /// The plugin records no more payments than its ceiling, however many it is told about, and holds far fewer keys
-    /// than the host's quota; the next one is recorded as soon as an old one has aged out.
+    /// The plugin records no more payments than its ceiling, holds fewer keys than the host's default quota and an
+    /// index that fits one stored value; the next one is recorded as soon as an old one has aged out.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
@@ -161,7 +195,9 @@ public sealed class AdyenPaymentReferenceStoreTests
         Assert.Equal(AdyenRecordOutcome.StoreFull, full);
         Assert.Equal(keysAtTheCeiling, _store.Values.Count);
         Assert.Equal(AdyenPaymentReferenceStore.MaxRecorded + 1, keysAtTheCeiling);
-        Assert.True(keysAtTheCeiling < 1000, "The plugin must stay below the host's quota of a thousand keys.");
+        Assert.True(keysAtTheCeiling < HostDefaultMaxKeys, "The plugin must stay below the host's default key cap.");
+        Assert.True(_store.Values[IndexKey].Length < HostMaxValueLength, "The index must fit one stored value.");
+        Assert.Null(await references.FindAsync(ReferenceOf(9999), CancellationToken.None));
 
         _clock.Advance(AdyenPaymentReferenceStore.Retention);
         var again = await references.RecordAsync(ReferenceOf(9999), "psp", CancellationToken.None);
@@ -171,7 +207,7 @@ public sealed class AdyenPaymentReferenceStoreTests
     }
 
     /// <summary>
-    /// When the host refuses the write, the refusal reaches the caller and nothing is left half recorded as listed.
+    /// When the host refuses every write, the refusal reaches the caller and nothing is left behind.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
@@ -186,20 +222,135 @@ public sealed class AdyenPaymentReferenceStoreTests
     }
 
     /// <summary>
-    /// A line of the index that does not read is dropped, and the others are kept.
+    /// When the write of the index fails, no entry has been written, so nothing is left that no index names.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task RecordAsync_AMalformedIndexLine_IsDropped()
+    public async Task RecordAsync_TheIndexWriteFails_NoEntryIsLeftWithoutAnIndexLine()
     {
-        var now = new DateTimeOffset(2026, 11, 12, 10, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
-        await _store.SetAsync(IndexKey, $"garbage\n;5\nabc;-4\nkept;{now}", CancellationToken.None);
+        _store.FailingKey = IndexKey;
 
-        await Create().RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => Create().RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None));
+
+        Assert.Empty(_store.Values);
+        Assert.Null(await Create().FindAsync(ReferenceOf(1), CancellationToken.None));
+    }
+
+    /// <summary>
+    /// When the write of the entry fails after the index, the index names a payment without an entry; the repeated
+    /// delivery writes the entry and does not list the payment twice.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RecordAsync_TheEntryWriteFails_TheRepeatedDeliveryCompletesItWithoutListingItTwice()
+    {
+        var references = Create();
+        _store.FailingKey = AdyenPaymentReferences.KeyFor(ReferenceOf(1));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => references.RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None));
+        Assert.Single(_store.Values[IndexKey].Split('\n'));
+
+        _store.FailingKey = null;
+        var outcome = await references.RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None);
+
+        Assert.Equal(AdyenRecordOutcome.Recorded, outcome);
+        Assert.Single(_store.Values[IndexKey].Split('\n'));
+        Assert.Equal("psp-1", await references.FindAsync(ReferenceOf(1), CancellationToken.None));
+    }
+
+    /// <summary>
+    /// A line of the index with a digest and no readable time keeps its entry, which is given the current time and so
+    /// ages out later, a payment named twice is listed once, and a line with no digest is dropped: no entry is
+    /// orphaned.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RecordAsync_AnIndexLineWhoseTimeDoesNotRead_KeepsItsEntryAndAgesItFromNow()
+    {
+        var damaged = AdyenPaymentReferences.DigestOf(ReferenceOf(7));
+        await _store.SetAsync(AdyenPaymentReferences.KeyOfDigest(damaged), "psp-7", CancellationToken.None);
+        await _store.SetAsync(IndexKey, $"garbage\n;5\n{damaged};-4\n{damaged}", CancellationToken.None);
+        var references = Create();
+
+        await references.RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None);
 
         var lines = _store.Values[IndexKey].Split('\n');
         Assert.Equal(2, lines.Length);
-        Assert.Equal($"kept;{now}", lines[0]);
+        Assert.Equal($"{damaged};{StartSeconds()}", lines[0]);
         Assert.StartsWith(AdyenPaymentReferences.DigestOf(ReferenceOf(1)), lines[1], StringComparison.Ordinal);
+        Assert.Equal("psp-7", await references.FindAsync(ReferenceOf(7), CancellationToken.None));
+
+        _clock.Advance(AdyenPaymentReferenceStore.Retention);
+        await references.RecordAsync(ReferenceOf(2), "psp-2", CancellationToken.None);
+
+        Assert.Null(await references.FindAsync(ReferenceOf(7), CancellationToken.None));
+    }
+
+    /// <summary>
+    /// An entry that exists but is not listed, as one written before an index line was lost is, is listed again the
+    /// next time its payment is delivered, so it can age out.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RecordAsync_AnEntryTheIndexDoesNotList_IsListedAgain()
+    {
+        await _store.SetAsync(AdyenPaymentReferences.KeyFor(ReferenceOf(5)), "psp-5", CancellationToken.None);
+
+        var outcome = await Create().RecordAsync(ReferenceOf(5), "psp-5", CancellationToken.None);
+
+        Assert.Equal(AdyenRecordOutcome.AlreadyRecorded, outcome);
+        Assert.Equal($"{AdyenPaymentReferences.DigestOf(ReferenceOf(5))};{StartSeconds()}", _store.Values[IndexKey]);
+    }
+
+    /// <summary>
+    /// Deliveries of different payments that arrive at the same time all end up in the index, because one writer at a
+    /// time changes it: no line is lost and no entry is left that nothing lists.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RecordAsync_ManyPaymentsAtTheSameTime_AreAllRecordedAndListed()
+    {
+        const int count = 24;
+        _store.Interleave = true;
+        var references = Create();
+
+        var outcomes = await Task.WhenAll(
+            Enumerable.Range(0, count)
+                .Select(n => references.RecordAsync(ReferenceOf(n), "psp-" + n, CancellationToken.None)));
+
+        Assert.NotEmpty(outcomes);
+        Assert.All(outcomes, outcome => Assert.Equal(AdyenRecordOutcome.Recorded, outcome));
+        var lines = _store.Values[IndexKey].Split('\n');
+        Assert.Equal(count, lines.Length);
+        for (var number = 0; number < count; number++)
+        {
+            Assert.Equal("psp-" + number, await references.FindAsync(ReferenceOf(number), CancellationToken.None));
+            var digest = AdyenPaymentReferences.DigestOf(ReferenceOf(number));
+            Assert.Contains(lines, line => line.StartsWith(digest, StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// Two deliveries that name different references for one payment at the same time record the first and refuse the
+    /// second, so a refund can never be redirected to another payment.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RecordAsync_TwoReferencesForOnePaymentAtTheSameTime_KeepsExactlyOne()
+    {
+        _store.Interleave = true;
+        var references = Create();
+
+        var outcomes = await Task.WhenAll(
+            references.RecordAsync(ReferenceOf(1), "psp-A", CancellationToken.None),
+            references.RecordAsync(ReferenceOf(1), "psp-B", CancellationToken.None));
+
+        Assert.Single(outcomes, AdyenRecordOutcome.Recorded);
+        Assert.Single(outcomes, AdyenRecordOutcome.Conflict);
+        var kept = await references.FindAsync(ReferenceOf(1), CancellationToken.None);
+        Assert.NotNull(kept);
+        Assert.Contains(kept, new[] { "psp-A", "psp-B" });
+        Assert.Single(_store.Values[IndexKey].Split('\n'));
     }
 }

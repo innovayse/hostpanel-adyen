@@ -7,30 +7,41 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 
 /// <summary>
 /// Keeps the payment reference Adyen reports for each payment of this plugin, in the plugin's own store, so a refund
-/// can find it. The host caps a plugin's store at a fixed number of keys and a write beyond the cap fails, so the
-/// plugin bounds what it keeps: one key per payment, an index of those keys with the time each was recorded, an entry
-/// removed when it is older than <see cref="Retention"/>, and no more than <see cref="MaxRecorded"/> entries at a time.
+/// can find it. The Checkout API returns that reference neither when a payment link is read nor from any lookup by
+/// merchant reference, so the plugin has to keep the one its webhook receives. The host caps a plugin's store at a
+/// fixed number of keys and a write beyond the cap fails, and the store has no listing and no expiry, so the plugin
+/// bounds what it keeps: one key per payment, found by a digest of the merchant reference, an index of those digests
+/// with the time each was recorded, an entry removed when it is older than <see cref="Retention"/>, and no more than
+/// <see cref="MaxRecorded"/> entries at a time. That is a throughput of <see cref="MaxRecorded"/> payments per
+/// <see cref="Retention"/> on average; a busier merchant fills the store and has the webhook answered 503.
 /// </summary>
 /// <remarks>
-/// The store has no compare and set and no transaction. Recording reads the index and the entry and then writes them,
-/// so two deliveries of the same notification at the same instant can both read nothing and both write. They write the
-/// same reference, so nothing is lost. If Adyen reported two different references for one merchant reference at the
-/// same instant, the later write would win, which the first reference rule cannot prevent; it holds exactly for
-/// deliveries that follow one another, which is how Adyen sends them. A failure between the entry and the index leaves
-/// one entry that no index lists; it is never found by age and costs one key.
+/// The store has no compare and set and no transaction, so the one shared value, the index, is changed by one writer at
+/// a time: <see cref="RecordAsync"/> holds a process wide lock from the first read of the index to the last write. That
+/// covers any number of deliveries that arrive at once inside one process, and the plugin assumes one host process
+/// loads it. If two processes ran against one store, two recordings at the same instant could each rewrite the index
+/// from the same read and one line would be lost; the entry it names would still be found by a refund, but would never
+/// age out and would keep one key. The first reference recorded for a payment is the one kept, on the same assumption.
+/// A write is ordered so that a failure never leaves an entry nothing lists: an entry is written after the index that
+/// names it, and an entry is removed before the index stops naming it. A failure between the two leaves a listed
+/// payment without an entry, which counts toward the ceiling until it ages out or the delivery is repeated and writes
+/// the entry. A line of the index that does not read does not lose an entry: when its digest reads and its time does
+/// not, the entry is kept and given the current time, so it ages out later; a line with no digest names nothing this
+/// plugin wrote.
 /// </remarks>
 internal sealed class AdyenPaymentReferenceStore
 {
     /// <summary>
-    /// The most payments recorded at a time. The host's cap is on keys, a thousand at the time of writing, and each
-    /// payment takes one key beside the index, so this leaves the plugin room for the rest. The index text stays under
-    /// 15 kilobytes.
+    /// The most payments recorded at a time. The host's default cap is a thousand keys per scope, and each payment
+    /// takes one key beside the index key, so this leaves the plugin about a hundred keys of room. The index text then
+    /// holds at most 900 lines of 44 characters, about 40 thousand characters, under the 65536 the host allows a value.
     /// </summary>
-    public const int MaxRecorded = 300;
+    public const int MaxRecorded = 900;
 
     /// <summary>
-    /// How long a payment reference is kept. Card schemes accept a refund for a few months after a payment, so a refund
-    /// made later than this needs the payment reference from Adyen's Customer Area, which the plugin cannot take.
+    /// How long a payment reference is kept. It is the plugin's own choice, made to fit <see cref="MaxRecorded"/>
+    /// payments into the host's key cap, and not a limit of Adyen: a refund made later than this needs the payment
+    /// reference from Adyen's Customer Area, which the plugin cannot take.
     /// </summary>
     public static readonly TimeSpan Retention = TimeSpan.FromDays(120);
 
@@ -43,6 +54,18 @@ internal sealed class AdyenPaymentReferenceStore
     /// The separator between the digest and the time in a line of the index.
     /// </summary>
     private const char FieldSeparator = ';';
+
+    /// <summary>
+    /// The separator between the lines of the index.
+    /// </summary>
+    private const char LineSeparator = '\n';
+
+    /// <summary>
+    /// The one writer: held from the first read of the index to the last write, so two recordings never rewrite the
+    /// index from the same read. It is static because the host may build the gateway, and with it this store, more than
+    /// once while the plugin is loaded.
+    /// </summary>
+    private static readonly SemaphoreSlim Writer = new(1, 1);
 
     /// <summary>
     /// The plugin's own store.
@@ -75,38 +98,15 @@ internal sealed class AdyenPaymentReferenceStore
     public async Task<AdyenRecordOutcome> RecordAsync(
         string merchantReference, string paymentReference, CancellationToken ct)
     {
-        var now = _clock.GetUtcNow().ToUnixTimeSeconds();
-        var entries = await ReadIndexAsync(ct);
-        var kept = new List<(string Digest, long Seconds)>();
-        foreach (var entry in entries)
+        await Writer.WaitAsync(ct);
+        try
         {
-            if (now - entry.Seconds >= (long)Retention.TotalSeconds)
-            {
-                await _store.RemoveAsync(AdyenPaymentReferences.KeyOfDigest(entry.Digest), ct);
-            }
-            else
-            {
-                kept.Add(entry);
-            }
+            return await RecordExclusivelyAsync(merchantReference, paymentReference, ct);
         }
-
-        var changed = kept.Count != entries.Count;
-        var outcome = await RecordNewAsync(merchantReference, paymentReference, kept, now, ct);
-        if (outcome == AdyenRecordOutcome.Recorded)
+        finally
         {
-            changed = true;
+            Writer.Release();
         }
-
-        if (changed && kept.Count == 0)
-        {
-            await _store.RemoveAsync(IndexKey, ct);
-        }
-        else if (changed)
-        {
-            await _store.SetAsync(IndexKey, string.Join('\n', kept.Select(Format)), ct);
-        }
-
-        return outcome;
     }
 
     /// <summary>
@@ -121,41 +121,6 @@ internal sealed class AdyenPaymentReferenceStore
     }
 
     /// <summary>
-    /// Writes the entry of a payment unless it is there or the plugin holds as many as it records.
-    /// </summary>
-    /// <param name="merchantReference">The merchant reference of the payment.</param>
-    /// <param name="paymentReference">The payment reference Adyen reported.</param>
-    /// <param name="kept">The index after the old entries are gone; a new entry is added to it.</param>
-    /// <param name="now">The time in seconds since the epoch.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>How the attempt ended.</returns>
-    private async Task<AdyenRecordOutcome> RecordNewAsync(
-        string merchantReference,
-        string paymentReference,
-        List<(string Digest, long Seconds)> kept,
-        long now,
-        CancellationToken ct)
-    {
-        var key = AdyenPaymentReferences.KeyFor(merchantReference);
-        var earlier = await _store.GetAsync(key, ct);
-        if (earlier is not null)
-        {
-            return string.Equals(earlier, paymentReference, StringComparison.Ordinal)
-                ? AdyenRecordOutcome.AlreadyRecorded
-                : AdyenRecordOutcome.Conflict;
-        }
-
-        if (kept.Count >= MaxRecorded)
-        {
-            return AdyenRecordOutcome.StoreFull;
-        }
-
-        await _store.SetAsync(key, paymentReference, ct);
-        kept.Add((AdyenPaymentReferences.DigestOf(merchantReference), now));
-        return AdyenRecordOutcome.Recorded;
-    }
-
-    /// <summary>
     /// Writes a line of the index.
     /// </summary>
     /// <param name="entry">The entry.</param>
@@ -166,25 +131,152 @@ internal sealed class AdyenPaymentReferenceStore
     }
 
     /// <summary>
-    /// Reads the index. A line that does not read is dropped.
+    /// Writes the index text of a list of entries.
     /// </summary>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="entries">The entries, oldest first.</param>
+    /// <returns>The lines, one per entry.</returns>
+    private static string Serialize(List<(string Digest, long Seconds)> entries)
+    {
+        return string.Join(LineSeparator, entries.Select(Format));
+    }
+
+    /// <summary>
+    /// Reads the index text. A line with no readable digest names nothing this plugin wrote and is dropped; a line with
+    /// a readable digest and no readable time keeps its entry, which is given the current time.
+    /// </summary>
+    /// <param name="text">The index text; empty when there is none.</param>
+    /// <param name="now">The current time in seconds since the epoch.</param>
     /// <returns>The entries, oldest first.</returns>
-    private async Task<List<(string Digest, long Seconds)>> ReadIndexAsync(CancellationToken ct)
+    private static List<(string Digest, long Seconds)> Parse(string text, long now)
     {
         var entries = new List<(string Digest, long Seconds)>();
-        var text = await _store.GetAsync(IndexKey, ct);
-        foreach (var line in (text ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        var positions = new Dictionary<string, int>();
+        foreach (var line in text.Split(LineSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             var parts = line.Split(FieldSeparator);
-            if (parts.Length == 2
-                && parts[0].Length > 0
-                && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
+            if (!AdyenPaymentReferences.IsDigest(parts[0]))
             {
+                continue;
+            }
+
+            var seconds = now;
+            var isTimeRead = parts.Length == 2
+                && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out seconds);
+            if (!isTimeRead)
+            {
+                seconds = now;
+            }
+
+            // A payment is listed once; if a damaged index names it twice, the older time stands.
+            if (positions.TryGetValue(parts[0], out var position))
+            {
+                entries[position] = (parts[0], Math.Min(entries[position].Seconds, seconds));
+            }
+            else
+            {
+                positions[parts[0]] = entries.Count;
                 entries.Add((parts[0], seconds));
             }
         }
 
         return entries;
+    }
+
+    /// <summary>
+    /// Records a payment while the caller holds the writer.
+    /// </summary>
+    /// <param name="merchantReference">The merchant reference of the payment.</param>
+    /// <param name="paymentReference">The payment reference Adyen reported.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>How the attempt ended.</returns>
+    private async Task<AdyenRecordOutcome> RecordExclusivelyAsync(
+        string merchantReference, string paymentReference, CancellationToken ct)
+    {
+        var now = _clock.GetUtcNow().ToUnixTimeSeconds();
+        var digest = AdyenPaymentReferences.DigestOf(merchantReference);
+        var key = AdyenPaymentReferences.KeyOfDigest(digest);
+        var text = await _store.GetAsync(IndexKey, ct) ?? string.Empty;
+        var kept = await RemoveAgedEntriesAsync(Parse(text, now), now, ct);
+
+        var earlier = await _store.GetAsync(key, ct);
+        var listed = kept.Exists(entry => entry.Digest == digest);
+        var outcome = Decide(earlier, paymentReference, listed, kept.Count);
+        if (outcome != AdyenRecordOutcome.StoreFull && !listed)
+        {
+            kept.Add((digest, now));
+        }
+
+        // The index is written before the entry it names, so a failed write of the index leaves no entry nothing lists.
+        await WriteIndexAsync(text, kept, ct);
+        if (outcome == AdyenRecordOutcome.Recorded)
+        {
+            await _store.SetAsync(key, paymentReference, ct);
+        }
+
+        return outcome;
+    }
+
+    /// <summary>
+    /// Decides what recording a payment comes to, from what is already known about it.
+    /// </summary>
+    /// <param name="earlier">The reference already recorded for the payment, or <see langword="null"/>.</param>
+    /// <param name="paymentReference">The payment reference Adyen reported.</param>
+    /// <param name="listed">Whether the index already lists the payment.</param>
+    /// <param name="listedCount">How many payments the index lists, after the old ones are gone.</param>
+    /// <returns>The outcome the recording will have.</returns>
+    private static AdyenRecordOutcome Decide(string? earlier, string paymentReference, bool listed, int listedCount)
+    {
+        if (earlier is not null)
+        {
+            return string.Equals(earlier, paymentReference, StringComparison.Ordinal)
+                ? AdyenRecordOutcome.AlreadyRecorded
+                : AdyenRecordOutcome.Conflict;
+        }
+
+        return !listed && listedCount >= MaxRecorded ? AdyenRecordOutcome.StoreFull : AdyenRecordOutcome.Recorded;
+    }
+
+    /// <summary>
+    /// Removes the entries older than <see cref="Retention"/>. The entry goes before the index stops naming it, so a
+    /// failure in between leaves a line that names nothing, never an entry that nothing names.
+    /// </summary>
+    /// <param name="entries">The entries of the index.</param>
+    /// <param name="now">The current time in seconds since the epoch.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The entries that are young enough to stay.</returns>
+    private async Task<List<(string Digest, long Seconds)>> RemoveAgedEntriesAsync(
+        List<(string Digest, long Seconds)> entries, long now, CancellationToken ct)
+    {
+        var kept = new List<(string Digest, long Seconds)>();
+        foreach (var entry in entries)
+        {
+            if (now - entry.Seconds >= (long)Retention.TotalSeconds)
+            {
+                await _store.RemoveAsync(AdyenPaymentReferences.KeyOfDigest(entry.Digest), ct);
+            }
+            else
+            {
+                kept.Add(entry);
+            }
+        }
+
+        return kept;
+    }
+
+    /// <summary>
+    /// Writes the index when it differs from what was read. The index always lists the payment being recorded, so it is
+    /// never empty here and never has to be removed.
+    /// </summary>
+    /// <param name="before">The index text as it was read.</param>
+    /// <param name="entries">The entries the index is to list.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A task that completes when the store holds the index.</returns>
+    private async Task WriteIndexAsync(string before, List<(string Digest, long Seconds)> entries, CancellationToken ct)
+    {
+        var after = Serialize(entries);
+        if (!string.Equals(before, after, StringComparison.Ordinal))
+        {
+            await _store.SetAsync(IndexKey, after, ct);
+        }
     }
 }

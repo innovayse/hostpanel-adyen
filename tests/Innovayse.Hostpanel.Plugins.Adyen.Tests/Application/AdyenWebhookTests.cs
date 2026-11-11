@@ -194,6 +194,7 @@ public sealed class AdyenWebhookTests
 
         Assert.Empty(harness.Store.Values);
         Assert.Equal(0, harness.Store.Writes);
+        Assert.NotEmpty(harness.Logger.Entries);
         Assert.All(harness.Logger.Entries, entry => Assert.Equal(RefusedWarning, entry.Message));
     }
 
@@ -258,8 +259,8 @@ public sealed class AdyenWebhookTests
         var entry = Assert.Single(harness.Logger.Entries);
         Assert.Equal(LogLevel.Warning, entry.Level);
         Assert.Equal(
-            "An Adyen webhook arrived but the Test mode has no usable merchant account and HMAC key, "
-            + "so it cannot be verified",
+            "An Adyen webhook arrived but the Test mode has no usable merchant account and HMAC key, so it cannot be "
+            + "verified",
             entry.Message);
     }
 
@@ -365,6 +366,28 @@ public sealed class AdyenWebhookTests
     }
 
     /// <summary>
+    /// A body larger than the bound is refused before it is read as JSON, even when what it holds is a valid signed
+    /// notification, and one exactly at the bound is accepted.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task HandleAsync_ABodyOverTheBound_IsRefusedUnreadAndOneAtTheBoundIsAccepted()
+    {
+        var harness = new GatewayHarness();
+        var notification = AdyenSamples.Notification();
+        var atTheBound = notification + new string(' ', AdyenWebhookEndpoint.MaxBodyBytes - notification.Length);
+
+        var over = await DeliverAsync(harness, atTheBound + " ");
+        Assert.Equal((int)HttpStatusCode.BadRequest, over.Status);
+        Assert.Equal("Invalid notification", TextOf(over));
+        Assert.Empty(harness.Store.Values);
+
+        var accepted = await DeliverAsync(harness, atTheBound);
+        Assert.Equal((int)HttpStatusCode.OK, accepted.Status);
+        Assert.Equal(AdyenSamples.PspReference, harness.Store.Values[SampleKey]);
+    }
+
+    /// <summary>
     /// When the plugin already holds as many payments as it records, the delivery is answered 503 so Adyen sends it
     /// again, a warning is written, and nothing more is stored.
     /// </summary>
@@ -375,7 +398,9 @@ public sealed class AdyenWebhookTests
         var harness = new GatewayHarness();
         var now = new DateTimeOffset(2026, 11, 12, 10, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
         var index = string.Join(
-            '\n', Enumerable.Range(0, AdyenPaymentReferenceStore.MaxRecorded).Select(n => $"digest{n};{now}"));
+            '\n',
+            Enumerable.Range(0, AdyenPaymentReferenceStore.MaxRecorded)
+                .Select(n => $"{AdyenPaymentReferences.DigestOf("held-" + n)};{now}"));
         await harness.Store.SetAsync("adyen:psp-index", index, CancellationToken.None);
         var keys = harness.Store.Values.Count;
 

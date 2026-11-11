@@ -207,6 +207,7 @@ public sealed class AdyenCreatePaymentTests
 
         Assert.Equal(HttpStatusCode.Unauthorized, error.HttpStatus);
         Assert.DoesNotContain(GatewayHarness.TestApiKey, error.Message, StringComparison.Ordinal);
+        Assert.NotEmpty(harness.Logger.Entries);
         Assert.All(
             harness.Logger.Entries,
             entry => Assert.DoesNotContain(GatewayHarness.TestApiKey, entry.Message, StringComparison.Ordinal));
@@ -228,5 +229,30 @@ public sealed class AdyenCreatePaymentTests
         Assert.Equal(
             harness.Handler.Requests[0].Headers["Idempotency-Key"],
             harness.Handler.Requests[1].Headers["Idempotency-Key"]);
+    }
+
+    /// <summary>
+    /// Against a fake that answers like Adyen does for an idempotency key, an instruction repeated word for word gets
+    /// the earlier link back, which is why the host's order number must be unique per attempt, and an instruction with
+    /// another order number gets a link of its own.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task CreatePaymentAsync_TheSameInstructionTwice_GetsTheEarlierLinkAndAnotherOrderANewOne()
+    {
+        var harness = new GatewayHarness();
+        harness.Handler.ReplyPerIdempotencyKey(
+            HttpMethod.Post,
+            AdyenSamples.TestLinksPath,
+            number => AdyenSamples.Link(status: "active", id: "PLLINK000" + number));
+
+        var first = await harness.Gateway.CreatePaymentAsync(AdyenSamples.Instruction(), CancellationToken.None);
+        var repeated = await harness.Gateway.CreatePaymentAsync(AdyenSamples.Instruction(), CancellationToken.None);
+        var another = await harness.Gateway.CreatePaymentAsync(
+            AdyenSamples.Instruction(orderNumber: "INV-2026-0002"), CancellationToken.None);
+
+        Assert.Equal("PLLINK0001", first.GatewayOrderId);
+        Assert.Equal(first.GatewayOrderId, repeated.GatewayOrderId);
+        Assert.Equal("PLLINK0002", another.GatewayOrderId);
     }
 }

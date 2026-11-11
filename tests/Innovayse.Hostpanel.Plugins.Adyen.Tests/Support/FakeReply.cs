@@ -15,4 +15,17 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
 /// The address the answer says it came from, to stand for a redirect to another host; <see langword="null"/> for the
 /// address that was called.
 /// </param>
-internal sealed record FakeReply(HttpStatusCode Status, string Body, Exception? Failure = null, Uri? FinalUri = null);
+/// <param name="Content">
+/// A body to answer instead of the text of <paramref name="Body"/>, for an answer of unknown or misstated length;
+/// <see langword="null"/> to answer the text.
+/// </param>
+/// <param name="WithoutAddress">
+/// <see langword="true"/> for an answer that does not say which address it came from.
+/// </param>
+internal sealed record FakeReply(
+    HttpStatusCode Status,
+    string Body,
+    Exception? Failure = null,
+    Uri? FinalUri = null,
+    HttpContent? Content = null,
+    bool WithoutAddress = false);

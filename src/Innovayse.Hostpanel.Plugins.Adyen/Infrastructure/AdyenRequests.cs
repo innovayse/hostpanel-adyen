@@ -15,6 +15,51 @@ internal static class AdyenRequests
     private const int MaxDescriptionLength = 280;
 
     /// <summary>
+    /// The member that holds the amount object in a request body.
+    /// </summary>
+    private const string AmountKey = "amount";
+
+    /// <summary>
+    /// The member that names the merchant account in a request body.
+    /// </summary>
+    private const string MerchantAccountKey = "merchantAccount";
+
+    /// <summary>
+    /// The member that holds the merchant reference of a link, or the reference of a refund.
+    /// </summary>
+    private const string ReferenceKey = "reference";
+
+    /// <summary>
+    /// The member that holds the address the payer is sent back to.
+    /// </summary>
+    private const string ReturnUrlKey = "returnUrl";
+
+    /// <summary>
+    /// The member that holds the text shown on the payment page.
+    /// </summary>
+    private const string DescriptionKey = "description";
+
+    /// <summary>
+    /// The member that holds the language of the payment page.
+    /// </summary>
+    private const string ShopperLocaleKey = "shopperLocale";
+
+    /// <summary>
+    /// The member of an amount object that holds the alphabetic currency code.
+    /// </summary>
+    private const string CurrencyKey = "currency";
+
+    /// <summary>
+    /// The member of an amount object that holds the amount in minor units.
+    /// </summary>
+    private const string ValueKey = "value";
+
+    /// <summary>
+    /// The member that holds the new status of a payment link.
+    /// </summary>
+    private const string StatusKey = "status";
+
+    /// <summary>
     /// Builds the create-link body: one payment link on Adyen's own payment page, with the payer offered a button back
     /// to the host's URL (the host reads the outcome from the status, not from the URL). No payment method is named, so
     /// the payer chooses on Adyen's page. The link is not reusable, which is Adyen's default, so it takes one payment.
@@ -29,15 +74,15 @@ internal static class AdyenRequests
     {
         var body = new JsonObject
         {
-            ["amount"] = Money(currency, instruction.AmountMinor),
-            ["merchantAccount"] = merchantAccount,
-            ["reference"] = reference,
-            ["returnUrl"] = instruction.ReturnUrl,
-            ["description"] = Description(instruction),
+            [AmountKey] = Money(currency, instruction.AmountMinor),
+            [MerchantAccountKey] = merchantAccount,
+            [ReferenceKey] = reference,
+            [ReturnUrlKey] = instruction.ReturnUrl,
+            [DescriptionKey] = Description(instruction),
         };
         if (AdyenLocales.Resolve(instruction.Language) is { } locale)
         {
-            body["shopperLocale"] = locale;
+            body[ShopperLocaleKey] = locale;
         }
 
         return body.ToJsonString();
@@ -49,7 +94,7 @@ internal static class AdyenRequests
     /// <returns>The JSON body.</returns>
     public static string ExpirePaymentLink()
     {
-        return new JsonObject { ["status"] = AdyenWire.ExpiredWord }.ToJsonString();
+        return new JsonObject { [StatusKey] = AdyenWire.ExpiredWord }.ToJsonString();
     }
 
     /// <summary>
@@ -66,12 +111,12 @@ internal static class AdyenRequests
     {
         var body = new JsonObject
         {
-            ["amount"] = Money(currency, amountMinor),
-            ["merchantAccount"] = merchantAccount,
+            [AmountKey] = Money(currency, amountMinor),
+            [MerchantAccountKey] = merchantAccount,
         };
         if (hostRefundId is not null)
         {
-            body["reference"] = hostRefundId;
+            body[ReferenceKey] = hostRefundId;
         }
 
         return body.ToJsonString();
@@ -87,8 +132,8 @@ internal static class AdyenRequests
     {
         return new JsonObject
         {
-            ["currency"] = currency.Alpha,
-            ["value"] = amountMinor,
+            [CurrencyKey] = currency.Alpha,
+            [ValueKey] = amountMinor,
         };
     }
 

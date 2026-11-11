@@ -97,4 +97,36 @@ public sealed class AdyenWireTests
     {
         Assert.Equal("expired", AdyenWire.ExpiredWord);
     }
+
+    /// <summary>
+    /// The word the host is given for a status is the documented word, or the plugin's own word for an unknown one.
+    /// </summary>
+    /// <param name="status">The name of the status.</param>
+    /// <param name="expected">The word.</param>
+    [Theory]
+    [InlineData(nameof(AdyenLinkStatus.Active), "active")]
+    [InlineData(nameof(AdyenLinkStatus.PaymentPending), "paymentPending")]
+    [InlineData(nameof(AdyenLinkStatus.Expired), "expired")]
+    [InlineData(nameof(AdyenLinkStatus.Completed), "completed")]
+    [InlineData(nameof(AdyenLinkStatus.Paid), "paid")]
+    [InlineData(nameof(AdyenLinkStatus.Unknown), "unknown")]
+    public void WordOf_AStatus_IsItsDocumentedWord(string status, string expected)
+    {
+        Assert.Equal(expected, AdyenWire.WordOf(Enum.Parse<AdyenLinkStatus>(status)));
+    }
+
+    /// <summary>
+    /// A word read from Adyen and written back is the same word for every documented status, and an undefined status
+    /// has no word.
+    /// </summary>
+    [Fact]
+    public void WordOf_ADocumentedWord_RoundTripsAndAnUndefinedStatusIsRefused()
+    {
+        foreach (var word in new[] { "active", "paymentPending", "expired", "completed", "paid" })
+        {
+            Assert.Equal(word, AdyenWire.WordOf(AdyenWire.ReadLinkStatus(word)));
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => AdyenWire.WordOf((AdyenLinkStatus)0));
+    }
 }

@@ -8,12 +8,11 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Domain;
 public sealed class AdyenPaymentReferencesTests
 {
     /// <summary>
-    /// The prefix length the limits are worked out from is the length of the prefix.
+    /// The longest order number and the prefix together fill exactly the reference Adyen accepts.
     /// </summary>
     [Fact]
-    public void PrefixLength_TheConstant_IsTheLengthOfThePrefix()
+    public void MaxOrderNumberLength_WithThePrefix_FillsTheMaximumReference()
     {
-        Assert.Equal(AdyenPaymentReferences.PrefixLength, AdyenPaymentReferences.Prefix.Length);
         Assert.Equal(
             AdyenPaymentReferences.MaxReferenceLength,
             AdyenPaymentReferences.Prefix.Length + AdyenPaymentReferences.MaxOrderNumberLength);
@@ -40,16 +39,24 @@ public sealed class AdyenPaymentReferencesTests
     }
 
     /// <summary>
-    /// A blank order number, and one a character too long, are refused.
+    /// A blank order number is refused.
     /// </summary>
-    /// <param name="length">The length of the order number; 0 for an empty one.</param>
-    [Theory]
-    [InlineData(0)]
-    [InlineData(AdyenPaymentReferences.MaxOrderNumberLength + 1)]
-    public void ForOrder_ABlankOrATooLongOrderNumber_IsRefused(int length)
+    [Fact]
+    public void ForOrder_ABlankOrderNumber_IsRefused()
     {
-        Assert.Throws<ArgumentException>(() => AdyenPaymentReferences.ForOrder(new string('1', length)));
+        Assert.Throws<ArgumentException>(() => AdyenPaymentReferences.ForOrder(string.Empty));
         Assert.Throws<ArgumentException>(() => AdyenPaymentReferences.ForOrder("   "));
+    }
+
+    /// <summary>
+    /// An order number a character too long is refused.
+    /// </summary>
+    [Fact]
+    public void ForOrder_AnOrderNumberOneCharacterTooLong_IsRefused()
+    {
+        var tooLong = new string('1', AdyenPaymentReferences.MaxOrderNumberLength + 1);
+
+        Assert.Throws<ArgumentException>(() => AdyenPaymentReferences.ForOrder(tooLong));
     }
 
     /// <summary>
@@ -120,5 +127,24 @@ public sealed class AdyenPaymentReferencesTests
     public void KeyFor_ABlankReference_IsRefused()
     {
         Assert.Throws<ArgumentException>(() => AdyenPaymentReferences.KeyFor(" "));
+    }
+
+    /// <summary>
+    /// Only a digest of exactly the right length in lower case hexadecimal is read as one, so a damaged line of the
+    /// index never names a key.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <param name="expected">Whether it is a digest.</param>
+    [Theory]
+    [InlineData("0123456789abcdef0123456789abcdef", true)]
+    [InlineData("0123456789ABCDEF0123456789ABCDEF", false)]
+    [InlineData("0123456789abcdef0123456789abcde", false)]
+    [InlineData("0123456789abcdef0123456789abcdef0", false)]
+    [InlineData("0123456789abcdef0123456789abcdeg", false)]
+    [InlineData("", false)]
+    public void IsDigest_AText_IsADigestOnlyWhenItIsExactlyOne(string text, bool expected)
+    {
+        Assert.Equal(expected, AdyenPaymentReferences.IsDigest(text));
+        Assert.True(AdyenPaymentReferences.IsDigest(AdyenPaymentReferences.DigestOf("hostpanel-INV-1")));
     }
 }

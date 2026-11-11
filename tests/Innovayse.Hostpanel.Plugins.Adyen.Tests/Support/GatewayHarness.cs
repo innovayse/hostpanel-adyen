@@ -65,7 +65,7 @@ internal sealed class GatewayHarness
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var http = new HttpClient(Handler);
-        Gateway = new AdyenPaymentGateway(configuration, Logger, http, Store, new FixedTimeProvider());
+        Gateway = new AdyenPaymentGateway(configuration, Logger, http, Store, Clock);
     }
 
     /// <summary>
@@ -94,6 +94,11 @@ internal sealed class GatewayHarness
     /// Gets the plugin store the gateway reads payment references from and the webhook writes them to.
     /// </summary>
     public FakePluginStore Store { get; } = new();
+
+    /// <summary>
+    /// Gets the clock the gateway measures the age of a recorded payment reference with; a test moves it.
+    /// </summary>
+    public FixedTimeProvider Clock { get; } = new();
 
     /// <summary>
     /// Gets the gateway under test.

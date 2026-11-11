@@ -15,6 +15,11 @@ internal static class AdyenWire
     public const string ExpiredWord = "expired";
 
     /// <summary>
+    /// The word the host is given for a link status the plugin does not know. It is the plugin's own word, not Adyen's.
+    /// </summary>
+    public const string UnknownWord = "unknown";
+
+    /// <summary>
     /// The link status word for a link that can still be paid.
     /// </summary>
     private const string ActiveWord = "active";
@@ -59,6 +64,27 @@ internal static class AdyenWire
             CompletedWord => AdyenLinkStatus.Completed,
             PaidWord => AdyenLinkStatus.Paid,
             _ => AdyenLinkStatus.Unknown,
+        };
+    }
+
+    /// <summary>
+    /// Gets the word a link status is reported to the host with: the documented word of a status the plugin knows, and
+    /// <see cref="UnknownWord"/> for any other, so a word Adyen sends that is not documented never reaches the host.
+    /// </summary>
+    /// <param name="status">The status read with <see cref="ReadLinkStatus"/>.</param>
+    /// <returns>The word.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="status"/> is not a defined status.</exception>
+    public static string WordOf(AdyenLinkStatus status)
+    {
+        return status switch
+        {
+            AdyenLinkStatus.Active => ActiveWord,
+            AdyenLinkStatus.PaymentPending => PaymentPendingWord,
+            AdyenLinkStatus.Expired => ExpiredWord,
+            AdyenLinkStatus.Completed => CompletedWord,
+            AdyenLinkStatus.Paid => PaidWord,
+            AdyenLinkStatus.Unknown => UnknownWord,
+            _ => throw new ArgumentOutOfRangeException(nameof(status), status, "Unknown Adyen link status."),
         };
     }
 

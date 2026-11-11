@@ -14,12 +14,12 @@ internal static class AdyenWebhookSignature
     /// <summary>
     /// The separator between the signed fields.
     /// </summary>
-    private const char FieldSeparator = ':';
+    private const string FieldSeparator = ":";
 
     /// <summary>
-    /// The character that escapes a separator or itself inside a field.
+    /// The text that escapes a separator or itself inside a field.
     /// </summary>
-    private const char EscapeCharacter = '\\';
+    private const string EscapeCharacter = "\\";
 
     /// <summary>
     /// The text of a successful outcome in the signed data.
@@ -92,7 +92,7 @@ internal static class AdyenWebhookSignature
     private static string Escape(string? field)
     {
         return (field ?? string.Empty)
-            .Replace(EscapeCharacter.ToString(), EscapeCharacter.ToString() + EscapeCharacter)
-            .Replace(FieldSeparator.ToString(), EscapeCharacter.ToString() + FieldSeparator);
+            .Replace(EscapeCharacter, EscapeCharacter + EscapeCharacter)
+            .Replace(FieldSeparator, EscapeCharacter + FieldSeparator);
     }
 }

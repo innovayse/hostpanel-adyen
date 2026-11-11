@@ -153,7 +153,10 @@ internal sealed class AdyenApiClient : IAdyenApi
     }
 
     /// <summary>
-    /// Reads at most <see cref="MaxResponseBytes"/> of an answer body as text.
+    /// Reads at most <see cref="MaxResponseBytes"/> of an answer body as text. The answer arrives with its headers read
+    /// only (see <see cref="SendAsync"/>), so the body is still on the wire when this starts: a body that announces
+    /// more than the limit is refused without a byte of it being read, and one that does not announce its length is
+    /// read in steps and abandoned as soon as it passes the limit.
     /// </summary>
     /// <param name="content">The body.</param>
     /// <param name="operation">What is being done, for the error.</param>
@@ -164,6 +167,11 @@ internal sealed class AdyenApiClient : IAdyenApi
     private static async Task<string> ReadBoundedAsync(
         HttpContent content, AdyenOperation operation, HttpStatusCode status, CancellationToken ct)
     {
+        if (content.Headers.ContentLength > MaxResponseBytes)
+        {
+            throw new AdyenApiException(operation, AdyenFailureKind.UnreadableAnswer, status);
+        }
+
         await using var stream = await content.ReadAsStreamAsync(ct);
         using var buffer = new MemoryStream();
         var chunk = new byte[ReadChunkBytes];
@@ -244,7 +252,10 @@ internal sealed class AdyenApiClient : IAdyenApi
         timeout.CancelAfter(RequestTimeout);
         try
         {
-            using var response = await _http.SendAsync(request, timeout.Token);
+            // The headers only: with the default the client reads the whole body into memory before it returns, which
+            // would make the limit on the body below no limit at all.
+            using var response = await _http.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             RequireExpectedHost(response, operation);
             var text = await ReadBoundedAsync(response.Content, operation, response.StatusCode, timeout.Token);
             if (response.IsSuccessStatusCode)
@@ -271,15 +282,16 @@ internal sealed class AdyenApiClient : IAdyenApi
     /// Refuses an answer that did not come from the host that was called. The HTTP client of the host follows redirects
     /// on its own, and this plugin cannot switch that off, so a redirect to another host can not be stopped before the
     /// request is repeated there. What this check guarantees is that such an answer is never read and never believed.
-    /// An answer whose final address the handler does not report is accepted, since there is nothing to compare.
+    /// An answer that does not report the address it came from is refused too: the client of the host always fills it
+    /// in, so a missing one is not an answer this plugin can vouch for.
     /// </summary>
     /// <param name="response">The answer.</param>
     /// <param name="operation">What is being done, for the error.</param>
-    /// <exception cref="AdyenApiException">The final address of the answer is on another host.</exception>
+    /// <exception cref="AdyenApiException">The final address of the answer is missing or on another host.</exception>
     private void RequireExpectedHost(HttpResponseMessage response, AdyenOperation operation)
     {
         var final = response.RequestMessage?.RequestUri;
-        if (final is not null && !IsExpectedAddress(final))
+        if (final is null || !IsExpectedAddress(final))
         {
             _logger.LogWarning("Adyen {Operation} was answered from a host that was not called", operation);
             throw new AdyenApiException(operation, AdyenFailureKind.RedirectedAway, response.StatusCode);
@@ -302,14 +314,17 @@ internal sealed class AdyenApiClient : IAdyenApi
     /// </summary>
     /// <param name="operation">What was being done.</param>
     /// <param name="httpStatus">The HTTP status.</param>
-    /// <param name="text">The response body text; read for the error code and discarded.</param>
+    /// <param name="text">
+    /// The response body text; read for the error code and discarded. The code is kept only when
+    /// <see cref="AdyenErrorCodes.Read"/> accepts it.
+    /// </param>
     /// <returns>The exception.</returns>
     private AdyenApiException Failure(AdyenOperation operation, HttpStatusCode httpStatus, string text)
     {
         string? errorCode = null;
         try
         {
-            errorCode = JsonSerializer.Deserialize<AdyenErrorWire>(text, JsonOptions)?.ErrorCode;
+            errorCode = AdyenErrorCodes.Read(JsonSerializer.Deserialize<AdyenErrorWire>(text, JsonOptions)?.ErrorCode);
         }
         catch (JsonException)
         {

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using Hostpanel.Sdk.Plugins.Payment;
+using Innovayse.Hostpanel.Plugins.Adyen.Application;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain.Enums;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Exceptions;
@@ -95,24 +96,31 @@ public sealed class AdyenRefundTests
     }
 
     /// <summary>
-    /// The host refund id is the idempotency key: a retry sends the same key and gets the same reference, and another
-    /// refund id sends another key.
+    /// The host refund id is the idempotency key. Against a fake that answers like Adyen does (the first answer for a
+    /// key again for a repeat, a new reference for a new key) a retry gets the reference of the first refund, which is
+    /// what makes it no second refund, and another refund id gets another reference.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
     public async Task RefundAsync_ARetryAndAnotherRefund_ShareAndDifferInTheKey()
     {
         var harness = await PaidHarnessAsync();
+        harness.Handler.ReplyPerIdempotencyKey(
+            HttpMethod.Post,
+            AdyenSamples.TestRefundsPath,
+            number => AdyenSamples.Refund(refundReference: "880000000000010" + number));
 
         var first = await harness.Gateway.RefundAsync(Refund(), CancellationToken.None);
         var retry = await harness.Gateway.RefundAsync(Refund(), CancellationToken.None);
-        await harness.Gateway.RefundAsync(Refund(refundId: "refund-0002"), CancellationToken.None);
+        var second = await harness.Gateway.RefundAsync(Refund(refundId: "refund-0002"), CancellationToken.None);
 
         var keys = harness.Handler.Requests
             .Where(r => r.Method == HttpMethod.Post && r.Path == AdyenSamples.TestRefundsPath)
             .Select(r => r.Headers["Idempotency-Key"])
             .ToArray();
+        Assert.Equal("8800000000000101", first);
         Assert.Equal(first, retry);
+        Assert.Equal("8800000000000102", second);
         Assert.Equal(AdyenRequestIds.ForRefund(AdyenSamples.HostRefundId), keys[0]);
         Assert.Equal(keys[0], keys[1]);
         Assert.NotEqual(keys[0], keys[2]);
@@ -179,6 +187,58 @@ public sealed class AdyenRefundTests
             () => harness.Gateway.RefundAsync(Refund(), CancellationToken.None));
 
         Assert.Equal(AdyenFailureKind.PaymentReferenceMissing, error.Kind);
+        Assert.Equal(0, RefundPosts(harness));
+    }
+
+    /// <summary>
+    /// A recent payment whose reference has not arrived is told apart from an old one: it points at the webhook.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RefundAsync_ARecentPaymentWithNoRecordedReference_PointsAtTheWebhook()
+    {
+        var harness = new GatewayHarness();
+        harness.Handler.Reply(
+            HttpMethod.Get,
+            AdyenSamples.TestLinkPath,
+            HttpStatusCode.OK,
+            AdyenSamples.Link(updatedAt: "2026-11-12T09:00:00Z"));
+
+        var error = await Assert.ThrowsAsync<AdyenRefusalException>(
+            () => harness.Gateway.RefundAsync(Refund(), CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.PaymentReferenceMissing, error.Kind);
+        Assert.Contains("webhook", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, RefundPosts(harness));
+    }
+
+    /// <summary>
+    /// A payment older than the plugin keeps a reference for, whose reference has been removed, is refused with its own
+    /// kind and a message that names the age and the Customer Area, not the webhook.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RefundAsync_APaymentWhoseReferenceHasAgedOut_IsRefusedWithItsOwnKindAndMessage()
+    {
+        var harness = new GatewayHarness();
+        await RecordAsync(harness);
+        harness.Clock.Advance(AdyenPaymentReferenceStore.Retention + TimeSpan.FromDays(1));
+        var later = AdyenSamples.Notification(
+            reference: AdyenPaymentReferences.ForOrder("INV-LATER"), psp: "8816000000000099");
+        await harness.Gateway.HandleAsync(AdyenSamples.Delivery(later), CancellationToken.None);
+        harness.Handler.Reply(
+            HttpMethod.Get,
+            AdyenSamples.TestLinkPath,
+            HttpStatusCode.OK,
+            AdyenSamples.Link(updatedAt: "2026-11-12T10:00:00Z"));
+
+        var error = await Assert.ThrowsAsync<AdyenRefusalException>(
+            () => harness.Gateway.RefundAsync(Refund(), CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.PaymentReferenceExpired, error.Kind);
+        Assert.Contains("120 days", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Customer Area", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("webhook", error.Message, StringComparison.Ordinal);
         Assert.Equal(0, RefundPosts(harness));
     }
 
@@ -348,6 +408,7 @@ public sealed class AdyenRefundTests
         Assert.Equal(HttpStatusCode.UnprocessableEntity, error.HttpStatus);
         Assert.Equal("167", error.ErrorCode);
         Assert.DoesNotContain(GatewayHarness.TestApiKey, error.Message, StringComparison.Ordinal);
+        Assert.NotEmpty(harness.Logger.Entries);
         Assert.All(
             harness.Logger.Entries,
             entry => Assert.DoesNotContain(GatewayHarness.TestApiKey, entry.Message, StringComparison.Ordinal));

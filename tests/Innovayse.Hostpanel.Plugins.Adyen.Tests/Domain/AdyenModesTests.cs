@@ -18,15 +18,13 @@ public sealed class AdyenModesTests
     }
 
     /// <summary>
-    /// The two mode words read in any case.
+    /// The two mode words read as the setting offers them.
     /// </summary>
     /// <param name="setting">The setting.</param>
     /// <param name="expected">The name of the mode.</param>
     [Theory]
     [InlineData("test", nameof(AdyenMode.Test))]
-    [InlineData("TEST", nameof(AdyenMode.Test))]
     [InlineData("live", nameof(AdyenMode.Live))]
-    [InlineData("Live", nameof(AdyenMode.Live))]
     public void Read_AModeWord_ReadsItsMode(string setting, string expected)
     {
         Assert.Equal(expected, AdyenModes.Read(setting).ToString());
@@ -41,6 +39,8 @@ public sealed class AdyenModesTests
     [InlineData("production")]
     [InlineData("1")]
     [InlineData("test,live")]
+    [InlineData("TEST")]
+    [InlineData("Live")]
     public void Read_AnythingElse_IsNotAMode(string setting)
     {
         Assert.Null(AdyenModes.Read(setting));
@@ -73,5 +73,14 @@ public sealed class AdyenModesTests
     {
         Assert.Equal(AdyenMode.Live, AdyenModes.Opposite(AdyenMode.Test));
         Assert.Equal(AdyenMode.Test, AdyenModes.Opposite(AdyenMode.Live));
+    }
+
+    /// <summary>
+    /// A mode that is not defined has no opposite.
+    /// </summary>
+    [Fact]
+    public void Opposite_AnUndefinedMode_IsRefused()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => AdyenModes.Opposite((AdyenMode)0));
     }
 }

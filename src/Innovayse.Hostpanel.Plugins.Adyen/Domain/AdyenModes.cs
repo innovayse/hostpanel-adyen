@@ -18,7 +18,8 @@ internal static class AdyenModes
     private const string LiveName = "live";
 
     /// <summary>
-    /// Reads the <c>mode</c> setting. An empty one means test, so a half set up plugin moves no real money.
+    /// Reads the <c>mode</c> setting. An empty one means test, so a half set up plugin moves no real money. A word is
+    /// read exactly as the setting offers it, in lower case: any other spelling is not a mode.
     /// </summary>
     /// <param name="setting">The trimmed setting, or <see langword="null"/> when it is empty.</param>
     /// <returns>The mode, or <see langword="null"/> when the setting holds anything but a mode word.</returns>
@@ -29,7 +30,7 @@ internal static class AdyenModes
             return AdyenMode.Test;
         }
 
-        return setting.ToLowerInvariant() switch
+        return setting switch
         {
             TestName => AdyenMode.Test,
             LiveName => AdyenMode.Live,
@@ -58,8 +59,14 @@ internal static class AdyenModes
     /// </summary>
     /// <param name="mode">The mode.</param>
     /// <returns>Live for test and test for live.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode"/> is not a defined mode.</exception>
     public static AdyenMode Opposite(AdyenMode mode)
     {
-        return mode == AdyenMode.Test ? AdyenMode.Live : AdyenMode.Test;
+        return mode switch
+        {
+            AdyenMode.Test => AdyenMode.Live,
+            AdyenMode.Live => AdyenMode.Test,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown Adyen mode."),
+        };
     }
 }

@@ -19,16 +19,6 @@ internal static class AdyenPaymentReferences
     public const int MaxReferenceLength = 80;
 
     /// <summary>
-    /// The longest order number the plugin can turn into a merchant reference.
-    /// </summary>
-    public const int MaxOrderNumberLength = MaxReferenceLength - PrefixLength;
-
-    /// <summary>
-    /// The number of characters of <see cref="Prefix"/>; a test holds the two together.
-    /// </summary>
-    internal const int PrefixLength = 10;
-
-    /// <summary>
     /// The prefix of every store key, which keeps this plugin's keys apart from any other use of its store.
     /// </summary>
     private const string KeyPrefix = "adyen:psp:";
@@ -37,7 +27,12 @@ internal static class AdyenPaymentReferences
     /// How many hexadecimal digits of the digest a store key keeps: 128 bits, far more than the few hundred keys the
     /// store holds need, and short enough for the index of the keys to stay small.
     /// </summary>
-    private const int DigestLength = 32;
+    public const int DigestLength = 32;
+
+    /// <summary>
+    /// Gets the longest order number the plugin can turn into a merchant reference: Adyen's limit less the prefix.
+    /// </summary>
+    public static int MaxOrderNumberLength => MaxReferenceLength - Prefix.Length;
 
     /// <summary>
     /// Builds the merchant reference of the payment of an order.
@@ -84,6 +79,17 @@ internal static class AdyenPaymentReferences
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(merchantReference);
         return AdyenDigests.Sha256Hex(merchantReference)[..DigestLength];
+    }
+
+    /// <summary>
+    /// Tells whether a text is a digest made by <see cref="DigestOf"/>.
+    /// </summary>
+    /// <param name="text">The text, for example a part of a line of the index.</param>
+    /// <returns><see langword="true"/> for exactly <see cref="DigestLength"/> lower case hexadecimal digits.</returns>
+    public static bool IsDigest(string text)
+    {
+        return text.Length == DigestLength
+            && text.All(character => character is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
     }
 
     /// <summary>

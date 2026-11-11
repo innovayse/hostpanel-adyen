@@ -46,6 +46,12 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     private readonly HttpClient _http;
 
     /// <summary>
+    /// The clock a payment's age is measured with, to tell a payment whose reference has aged out of the store from one
+    /// whose reference never arrived.
+    /// </summary>
+    private readonly TimeProvider _clock;
+
+    /// <summary>
     /// The payment references the webhook recorded in the plugin's own store, which a refund needs.
     /// </summary>
     private readonly AdyenPaymentReferenceStore _references;
@@ -85,6 +91,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     {
         _logger = logger;
         _http = httpClient;
+        _clock = clock;
         _references = new AdyenPaymentReferenceStore(store, clock);
     }
 
@@ -153,10 +160,14 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         }
     }
 
-    /// <inheritdoc/> <exception cref="AdyenRefusalException"> Adyen does not know the link under the environment of the
-    /// mode but does under the other mode's, the answer is for another link, or a setting is missing or unusable.
-    /// </exception> <exception cref="AdyenApiException"> Adyen refused the call for a reason other than a missing link,
-    /// or could not be reached. </exception>
+    /// <inheritdoc/>
+    /// <exception cref="AdyenRefusalException">
+    /// Adyen does not know the link under the environment of the mode but does under the other mode's, the answer is
+    /// for another link, or a setting is missing or unusable.
+    /// </exception>
+    /// <exception cref="AdyenApiException">
+    /// Adyen refused the call for a reason other than a missing link, or could not be reached.
+    /// </exception>
     public async Task<PaymentCancelResult> CancelPaymentAsync(string gatewayOrderId, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gatewayOrderId);
@@ -218,13 +229,15 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         return await RefundCoreAsync(gatewayOrderId, amountMinor, null, 0, ct);
     }
 
-    /// <inheritdoc/> <remarks> The host's <see cref="RefundInstruction.RefundId"/> is kept at Adyen as the refund's
-    /// reference and is also the idempotency key: Adyen answers a repeated key with the answer of the first call, so a
-    /// retry returns the same refund reference and never refunds twice. The Checkout API offers no list of refunds, so
-    /// the key is the only guard a retry has. Adyen keeps a key for a limited time, which the documentation puts at a
-    /// month or more; a retry after that is a new refund request. Adyen still refuses a refund beyond what the payment
-    /// captured, and the plugin refuses one beyond what the link was paid for together with
-    /// <see cref="RefundInstruction.AlreadyRefundedMinor"/>. </remarks>
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The host's <see cref="RefundInstruction.RefundId"/> is kept at Adyen as the refund's reference and is also the
+    /// idempotency key: Adyen answers a repeated key with the answer of the first call, so a retry returns the same
+    /// refund reference and never refunds twice. The Checkout API offers no list of refunds, so the key is the only
+    /// guard a retry has. Adyen keeps a key for 7 to 14 days after its first submission; a retry after that is a new
+    /// refund request. Adyen still refuses a refund beyond what the payment captured, and the plugin refuses one beyond
+    /// what the link was paid for together with <see cref="RefundInstruction.AlreadyRefundedMinor"/>.
+    /// </remarks>
     public async Task<string> RefundAsync(RefundInstruction instruction, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(instruction);
@@ -296,13 +309,19 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     /// </summary>
     /// <param name="link">The payment link as Adyen reports it.</param>
     /// <returns>The result, or <see langword="null"/> when the link is active and so can be expired.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The status read from the link is not a defined status.</exception>
     private static PaymentCancelResult? OutcomeOf(AdyenPaymentLink link)
     {
-        return AdyenWire.ReadLinkStatus(link.Status) switch
+        var status = AdyenWire.ReadLinkStatus(link.Status);
+        return status switch
         {
             AdyenLinkStatus.Active => null,
             AdyenLinkStatus.Expired => new PaymentCancelResult(PaymentCancelOutcome.AlreadyCancelled, link.Id),
-            _ => new PaymentCancelResult(PaymentCancelOutcome.NotCancellable, link.Id),
+            AdyenLinkStatus.Completed
+                or AdyenLinkStatus.Paid
+                or AdyenLinkStatus.PaymentPending
+                or AdyenLinkStatus.Unknown => new PaymentCancelResult(PaymentCancelOutcome.NotCancellable, link.Id),
+            _ => throw new ArgumentOutOfRangeException(nameof(link), status, "Unknown Adyen link status."),
         };
     }
 
@@ -386,8 +405,9 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The payment reference.</returns>
     /// <exception cref="AdyenRefusalException">
-    /// The link carries no merchant reference, or no payment reference was recorded for it, which is a state that ends
-    /// when Adyen's webhook arrives.
+    /// The link carries no merchant reference; or no payment reference was recorded for it and the payment is older
+    /// than the plugin keeps a reference for; or none was recorded and the payment is younger, which is a state that
+    /// ends when Adyen's webhook arrives.
     /// </exception>
     private async Task<string> FindPaymentReferenceAsync(AdyenPaymentLink link, CancellationToken ct)
     {
@@ -399,13 +419,26 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         }
 
         var recorded = await _references.FindAsync(link.Reference, ct);
-        return string.IsNullOrWhiteSpace(recorded)
-            ? throw new AdyenRefusalException(
-                AdyenFailureKind.PaymentReferenceMissing,
-                "Adyen: the payment reference of this payment has not been received through the webhook, so it cannot "
-                + "be refunded yet. Check that the webhook of the merchant account points at this plugin's callback "
-                + "address.")
-            : recorded;
+        if (!string.IsNullOrWhiteSpace(recorded))
+        {
+            return recorded;
+        }
+
+        // The link says when it was paid. Past the retention the reference has been removed on purpose, and waiting for
+        // the webhook would never help, so that payment gets its own answer.
+        if (link.UpdatedAt is { } paidAt && _clock.GetUtcNow() - paidAt >= AdyenPaymentReferenceStore.Retention)
+        {
+            throw new AdyenRefusalException(
+                AdyenFailureKind.PaymentReferenceExpired,
+                $"Adyen: this payment is older than the {AdyenPaymentReferenceStore.Retention.TotalDays} days the "
+                + "plugin keeps a payment reference for, so it cannot be refunded from here. Refund it in the Adyen "
+                + "Customer Area.");
+        }
+
+        throw new AdyenRefusalException(
+            AdyenFailureKind.PaymentReferenceMissing,
+            "Adyen: the payment reference of this payment has not been received through the webhook, so it cannot be "
+            + "refunded yet. Check that the webhook of the merchant account points at this plugin's callback address.");
     }
 
     /// <summary>

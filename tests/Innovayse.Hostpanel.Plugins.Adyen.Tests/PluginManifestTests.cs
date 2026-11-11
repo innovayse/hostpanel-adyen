@@ -236,6 +236,7 @@ public sealed class PluginManifestTests
         var offered = currency.Options.Select(o => o.Value).ToList();
 
         Assert.Equal(offered.Count, offered.Distinct().Count());
+        Assert.NotEmpty(offered);
         Assert.All(offered, alpha => Assert.NotNull(AdyenCurrencies.FromAlpha(alpha)));
         Assert.Contains(currency.Default, offered);
     }
@@ -266,6 +267,7 @@ public sealed class PluginManifestTests
             Assert.Equal(
                 locales["en"].Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray(),
                 texts.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+            Assert.NotEmpty(texts.Values);
             Assert.All(
                 texts.Values,
                 text => Assert.False(string.IsNullOrWhiteSpace(text), $"A text of locale {name} is empty."));

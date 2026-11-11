@@ -24,8 +24,10 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 /// the other payments of the merchant account never use up the store. Adyen retries any answer that is not 200 with
 /// <c>[accepted]</c>, so an event the plugin does not act on is still acknowledged, and only a delivery that fails
 /// verification, or reaches a plugin with no usable key, is refused. A delivery that cannot be recorded because the
-/// store is full is answered 503, so Adyen delivers it again once old entries have gone. Recording is not atomic; see
-/// <see cref="AdyenPaymentReferenceStore"/>.
+/// store is full is answered 503, so Adyen delivers it again. The store frees a place only when an entry is older than
+/// <see cref="AdyenPaymentReferenceStore.Retention"/>, which can be long after Adyen stops delivering, so a payment
+/// authorised while the store is full may never be recorded and its refund then has to be made in the Customer Area.
+/// Recording is ordered and serialised as <see cref="AdyenPaymentReferenceStore"/> describes.
 /// </remarks>
 internal sealed class AdyenWebhookEndpoint
 {
@@ -40,6 +42,13 @@ internal sealed class AdyenWebhookEndpoint
     /// the cap keeps one request from making the plugin verify and write without limit.
     /// </summary>
     public const int MaxItems = 10;
+
+    /// <summary>
+    /// The most bytes a delivery body may have. It is the plugin's own bound, far above the few kilobytes Adyen sends
+    /// for a handful of items, and it is checked before the body is read as JSON, so a request nobody has verified yet
+    /// cannot make the plugin parse an arbitrarily large document.
+    /// </summary>
+    public const int MaxBodyBytes = 256 * 1024;
 
     /// <summary>
     /// The media type of every answer: Adyen reads only the status and the acknowledgement text.
@@ -150,10 +159,17 @@ internal sealed class AdyenWebhookEndpoint
             || !AdyenWebhookSignature.IsWellFormedKey(key))
         {
             _logger.LogWarning(
-                "An Adyen webhook arrived but the {Mode} mode has no usable merchant account and HMAC key, "
-                + "so it cannot be verified",
+                "An Adyen webhook arrived but the {Mode} mode has no usable merchant account and HMAC key, so it "
+                + "cannot be verified",
                 _mode);
             return Text(HttpStatusCode.BadRequest, NotConfigured);
+        }
+
+        if (call.Body.Length > MaxBodyBytes)
+        {
+            _logger.LogWarning(
+                "An Adyen webhook was refused: its body is larger than the {Limit} bytes allowed", MaxBodyBytes);
+            return Text(HttpStatusCode.BadRequest, Refused);
         }
 
         var items = _reader.Read(call.Body.Span);
@@ -179,12 +195,7 @@ internal sealed class AdyenWebhookEndpoint
                 return Text(HttpStatusCode.ServiceUnavailable, StoreFull);
             }
 
-            if (outcome == AdyenRecordOutcome.Conflict)
-            {
-                _logger.LogWarning(
-                    "An Adyen authorisation named a second payment reference for a payment that already has one, "
-                    + "so it was ignored");
-            }
+            LogOutcome(outcome);
         }
 
         return Text(HttpStatusCode.OK, Acknowledged);
@@ -199,6 +210,30 @@ internal sealed class AdyenWebhookEndpoint
     private static PluginReply Text(HttpStatusCode status, string body)
     {
         return PluginReply.Raw((int)status, Encoding.UTF8.GetBytes(body), TextPlain);
+    }
+
+    /// <summary>
+    /// Logs what recording an item came to, when there is anything to say. The full store ends the delivery before this
+    /// is called, so it is not a case here.
+    /// </summary>
+    /// <param name="outcome">How the attempt ended.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="outcome"/> is not a defined outcome.</exception>
+    private void LogOutcome(AdyenRecordOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case AdyenRecordOutcome.Recorded:
+            case AdyenRecordOutcome.AlreadyRecorded:
+            case AdyenRecordOutcome.StoreFull:
+                return;
+            case AdyenRecordOutcome.Conflict:
+                _logger.LogWarning(
+                    "An Adyen authorisation named a second payment reference for a payment that already has one, so it "
+                    + "was ignored");
+                return;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unknown record outcome.");
+        }
     }
 
     /// <summary>

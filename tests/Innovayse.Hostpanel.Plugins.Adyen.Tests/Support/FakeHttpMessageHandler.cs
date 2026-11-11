@@ -16,6 +16,12 @@ internal sealed class FakeHttpMessageHandler : HttpMessageHandler
     private readonly Dictionary<string, Queue<FakeReply>> _routes = new();
 
     /// <summary>
+    /// The routes that answer the way Adyen does for a request with an <c>Idempotency-Key</c>: the answer of the first
+    /// call for a key, whatever the body of a repeat.
+    /// </summary>
+    private readonly Dictionary<string, IdempotentRoute> _idempotentRoutes = new();
+
+    /// <summary>
     /// Gets every request received, in order.
     /// </summary>
     public List<RecordedRequest> Requests { get; } = new();
@@ -56,6 +62,42 @@ internal sealed class FakeHttpMessageHandler : HttpMessageHandler
     }
 
     /// <summary>
+    /// Sets up a route that models Adyen's idempotency: the first request with a key is answered with a body made for
+    /// it, a repeat of the same key is answered with that same body, and a request with another key is answered with a
+    /// body of its own. A request without a key fails the test.
+    /// </summary>
+    /// <param name="method">The HTTP method of the route.</param>
+    /// <param name="path">The absolute path of the route, without the query.</param>
+    /// <param name="bodyForNewKey">Makes the body for the nth distinct key, counting from 1.</param>
+    public void ReplyPerIdempotencyKey(HttpMethod method, string path, Func<int, string> bodyForNewKey)
+    {
+        _idempotentRoutes[$"{method} {path}"] = new IdempotentRoute(bodyForNewKey);
+    }
+
+    /// <summary>
+    /// Sets up a route whose answer has the given content, for a body of unknown or misstated length.
+    /// </summary>
+    /// <param name="method">The HTTP method of the route.</param>
+    /// <param name="path">The absolute path of the route, without the query.</param>
+    /// <param name="status">The status to answer.</param>
+    /// <param name="content">The content to answer; it can be read once.</param>
+    public void ReplyWithContent(HttpMethod method, string path, HttpStatusCode status, HttpContent content)
+    {
+        Enqueue(method, path, new FakeReply(status, string.Empty, Content: content));
+    }
+
+    /// <summary>
+    /// Sets up a route whose answer does not say which address it came from.
+    /// </summary>
+    /// <param name="method">The HTTP method of the route.</param>
+    /// <param name="path">The absolute path of the route, without the query.</param>
+    /// <param name="body">The JSON body to answer.</param>
+    public void ReplyWithoutAddress(HttpMethod method, string path, string body)
+    {
+        Enqueue(method, path, new FakeReply(HttpStatusCode.OK, body, WithoutAddress: true));
+    }
+
+    /// <summary>
     /// Counts the requests received on a route.
     /// </summary>
     /// <param name="method">The HTTP method of the route.</param>
@@ -85,6 +127,18 @@ internal sealed class FakeHttpMessageHandler : HttpMessageHandler
         Requests.Add(new RecordedRequest(request.Method, uri.Host, uri.AbsolutePath, headers, body));
 
         var key = $"{request.Method} {uri.AbsolutePath}";
+        if (_idempotentRoutes.TryGetValue(key, out var idempotent))
+        {
+            var idempotencyKey = headers.GetValueOrDefault("Idempotency-Key")
+                ?? throw new InvalidOperationException($"The request to {key} carries no Idempotency-Key.");
+            return new HttpResponseMessage(HttpStatusCode.Created)
+            {
+                Content = new StringContent(
+                    idempotent.BodyFor(idempotencyKey), Encoding.UTF8, MediaTypeNames.Application.Json),
+                RequestMessage = new HttpRequestMessage(request.Method, uri),
+            };
+        }
+
         if (!_routes.TryGetValue(key, out var queue))
         {
             throw new InvalidOperationException($"The fake Adyen has no reply for {key}.");
@@ -96,10 +150,11 @@ internal sealed class FakeHttpMessageHandler : HttpMessageHandler
             throw reply.Failure;
         }
 
+        var answerFrom = reply.WithoutAddress ? null : new HttpRequestMessage(request.Method, reply.FinalUri ?? uri);
         return new HttpResponseMessage(reply.Status)
         {
-            Content = new StringContent(reply.Body, Encoding.UTF8, MediaTypeNames.Application.Json),
-            RequestMessage = new HttpRequestMessage(request.Method, reply.FinalUri ?? uri),
+            Content = reply.Content ?? new StringContent(reply.Body, Encoding.UTF8, MediaTypeNames.Application.Json),
+            RequestMessage = answerFrom,
         };
     }
 
