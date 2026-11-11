@@ -16,40 +16,43 @@ using Microsoft.Extensions.Logging;
 namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 
 /// <summary>
-/// Adyen payment gateway plugin. A payment is an Adyen payment link the payer completes on Adyen's own hosted payment page;
-/// the plugin reads the link when the host asks for the status, expires it while it is unpaid, and refunds the payment on
-/// request. Settlement is the host's polling of <see cref="GetStatusAsync"/>, which always reads Adyen's own state. The
-/// plugin also answers one webhook route, but only to record the payment reference Adyen reports for a successful
-/// authorisation, because a refund is made against that reference and the Checkout API does not return it when a link is read.
-/// Configured from the admin Integrations page through the <c>integration:adyen:*</c> settings.
+/// Adyen payment gateway plugin. A payment is an Adyen payment link the payer completes on Adyen's own hosted payment
+/// page; the plugin reads the link when the host asks for the status, expires it while it is unpaid, and refunds the
+/// payment on request. Settlement is the host's polling of <see cref="GetStatusAsync"/>, which always reads Adyen's own
+/// state. The plugin also answers one webhook route, but only to record the payment reference Adyen reports for a
+/// successful authorisation, because a refund is made against that reference and the Checkout API does not return it
+/// when a link is read. Configured from the admin Integrations page through the <c>integration:adyen:*</c> settings.
 /// </summary>
 public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlugin, IPluginEndpoints
 {
-    /// <summary>The plugin id as declared in plugin.json.</summary>
+    /// <summary>
+    /// The plugin id as declared in plugin.json.
+    /// </summary>
     public const string PluginId = "adyen";
 
-    /// <summary>The currency used until an administrator picks another, so a fresh install charges nothing unexpected.</summary>
+    /// <summary>
+    /// The currency used until an administrator picks another, so a fresh install charges nothing unexpected.
+    /// </summary>
     private const string DefaultCurrency = "EUR";
 
-    /// <summary>The <c>mode</c> setting value that selects the test environment.</summary>
-    private const string TestModeName = "test";
-
-    /// <summary>The <c>mode</c> setting value that selects the live environment.</summary>
-    private const string LiveModeName = "live";
-
-    /// <summary>The most characters Adyen accepts in the merchant reference of a payment link.</summary>
-    private const int MaxReferenceLength = 80;
-
-    /// <summary>Structured logger, also passed through to the API client.</summary>
+    /// <summary>
+    /// Structured logger, also passed through to the API client.
+    /// </summary>
     private readonly ILogger<AdyenPaymentGateway> _logger;
 
-    /// <summary>HTTP client used for every call to Adyen.</summary>
+    /// <summary>
+    /// HTTP client used for every call to Adyen.
+    /// </summary>
     private readonly HttpClient _http;
 
-    /// <summary>The plugin's own store, where the webhook records the payment references a refund needs.</summary>
-    private readonly IPluginStore _store;
+    /// <summary>
+    /// The payment references the webhook recorded in the plugin's own store, which a refund needs.
+    /// </summary>
+    private readonly AdyenPaymentReferenceStore _references;
 
-    /// <summary>Initializes the gateway; called by the plugin activator through its public constructor.</summary>
+    /// <summary>
+    /// Initializes the gateway; called by the plugin activator through its public constructor.
+    /// </summary>
     /// <param name="configuration">Composed configuration carrying the integration settings.</param>
     /// <param name="logger">Structured logger.</param>
     /// <param name="httpClientFactory">Factory for the outbound HTTP client.</param>
@@ -59,75 +62,87 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         ILogger<AdyenPaymentGateway> logger,
         IHttpClientFactory httpClientFactory,
         IPluginStore store)
-        : this(configuration, logger, httpClientFactory.CreateClient(PluginId), store)
+        : this(configuration, logger, httpClientFactory.CreateClient(PluginId), store, TimeProvider.System)
     {
     }
 
     /// <summary>
-    /// Test seam: initializes the gateway with an explicit HTTP client. Internal on purpose, so the activator only ever
-    /// sees the factory constructor (a bare <see cref="HttpClient"/> is not registered for injection).
+    /// Test seam: initializes the gateway with an explicit HTTP client and clock. Internal on purpose, so the activator
+    /// only ever sees the factory constructor (a bare <see cref="HttpClient"/> is not registered for injection).
     /// </summary>
     /// <param name="configuration">Composed configuration carrying the integration settings.</param>
     /// <param name="logger">Structured logger.</param>
     /// <param name="httpClient">HTTP client used for Adyen calls.</param>
     /// <param name="store">The plugin's own store.</param>
+    /// <param name="clock">The clock the age of a recorded payment reference is measured with.</param>
     internal AdyenPaymentGateway(
         IConfiguration configuration,
         ILogger<AdyenPaymentGateway> logger,
         HttpClient httpClient,
-        IPluginStore store)
+        IPluginStore store,
+        TimeProvider clock)
         : base(PluginId, configuration, logger)
     {
         _logger = logger;
         _http = httpClient;
-        _store = store;
+        _references = new AdyenPaymentReferenceStore(store, clock);
     }
 
     /// <inheritdoc/>
     public string CurrencyCode => ConfiguredCurrency().Numeric;
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentException">The return URL is not an absolute https address, or the order number is empty or longer than Adyen takes as a reference.</exception>
+    /// <exception cref="ArgumentException">
+    /// The return URL is not an absolute https address, or the order number is empty or too long to become the
+    /// reference of a payment link.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">The amount is not above zero.</exception>
-    /// <exception cref="AdyenApiException">Adyen refused the call, could not be reached, or answered with a link that has no id or a page that is not Adyen's.</exception>
+    /// <exception cref="AdyenApiException">
+    /// Adyen refused the call, could not be reached, or answered with a link that has no id or a page that is not
+    /// Adyen's.
+    /// </exception>
     public async Task<PaymentSession> CreatePaymentAsync(PaymentInstruction instruction, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(instruction);
 
         // https only: the payer is sent back to this address, so it must not travel in clear.
-        if (!Uri.TryCreate(instruction.ReturnUrl, UriKind.Absolute, out var returnUri) || returnUri.Scheme != Uri.UriSchemeHttps)
+        if (!Uri.TryCreate(instruction.ReturnUrl, UriKind.Absolute, out var returnUri)
+            || returnUri.Scheme != Uri.UriSchemeHttps)
         {
             throw new ArgumentException("The return URL must be an absolute https address.", nameof(instruction));
         }
 
-        if (string.IsNullOrWhiteSpace(instruction.OrderNumber) || instruction.OrderNumber.Length > MaxReferenceLength)
-        {
-            throw new ArgumentException($"The order number must be 1 to {MaxReferenceLength} characters, since it is the reference of the payment link.", nameof(instruction));
-        }
-
+        var reference = AdyenPaymentReferences.ForOrder(instruction.OrderNumber);
         RequirePositiveAmount(instruction.AmountMinor, nameof(instruction));
 
-        var link = await CreateClient().CreatePaymentLinkAsync(instruction, ConfiguredCurrency(), ct);
+        var link = await CreateClient().CreatePaymentLinkAsync(instruction, reference, ConfiguredCurrency(), ct);
 
         // The payer is sent to whatever address Adyen names; only an Adyen address may be handed to the host.
         if (link.Id is not { Length: > 0 } id || link.Url is not { } url || !AdyenHosts.IsAdyenHttpsUrl(url))
         {
-            throw new AdyenApiException(AdyenOperation.CreatePaymentLink, null, null);
+            throw new AdyenApiException(AdyenOperation.CreatePaymentLink, AdyenFailureKind.LinkNotUsable);
         }
 
         return new PaymentSession(id, url);
     }
 
     /// <inheritdoc/>
-    /// <exception cref="InvalidOperationException">Adyen does not know the link under the environment of the mode, but does under the other mode's.</exception>
-    /// <exception cref="AdyenApiException">Adyen refused the call, or the look under the other mode's key, for a reason other than a missing link, or could not be reached.</exception>
+    /// <exception cref="AdyenRefusalException">
+    /// Adyen does not know the link under the environment of the mode, but does under the other mode's, or a setting is
+    /// missing or unusable.
+    /// </exception>
+    /// <exception cref="AdyenApiException">
+    /// Adyen refused the call, or the look under the other mode's key, for a reason other than a missing link, or could
+    /// not be reached.
+    /// </exception>
     public async Task<GatewayPaymentStatus> GetStatusAsync(string gatewayOrderId, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gatewayOrderId);
 
         try
         {
-            return AdyenPaymentLinkStatusMapper.Map(await CreateClient().GetPaymentLinkAsync(gatewayOrderId, ct), gatewayOrderId, _logger);
+            var link = await CreateClient().GetPaymentLinkAsync(gatewayOrderId, ct);
+            return AdyenPaymentLinkStatusMapper.Map(link, gatewayOrderId, _logger);
         }
         catch (AdyenApiException ex) when (ex.HttpStatus == HttpStatusCode.NotFound)
         {
@@ -138,9 +153,10 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         }
     }
 
-    /// <inheritdoc/>
-    /// <exception cref="InvalidOperationException">Adyen does not know the link under the environment of the mode but does under the other mode's, or the answer is for another link.</exception>
-    /// <exception cref="AdyenApiException">Adyen refused the call for a reason other than a missing link, or could not be reached.</exception>
+    /// <inheritdoc/> <exception cref="AdyenRefusalException"> Adyen does not know the link under the environment of the
+    /// mode but does under the other mode's, the answer is for another link, or a setting is missing or unusable.
+    /// </exception> <exception cref="AdyenApiException"> Adyen refused the call for a reason other than a missing link,
+    /// or could not be reached. </exception>
     public async Task<PaymentCancelResult> CancelPaymentAsync(string gatewayOrderId, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gatewayOrderId);
@@ -169,17 +185,17 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         {
             var expired = await client.ExpirePaymentLinkAsync(gatewayOrderId, ct);
             RequireLinkFor(expired, gatewayOrderId);
-            if (AdyenWire.Parse(expired.Status, AdyenLinkStatus.Unknown) != AdyenLinkStatus.Expired)
+            if (AdyenWire.ReadLinkStatus(expired.Status) != AdyenLinkStatus.Expired)
             {
-                throw new AdyenApiException(AdyenOperation.ExpirePaymentLink, null, null);
+                throw new AdyenApiException(AdyenOperation.ExpirePaymentLink, AdyenFailureKind.ExpireNotConfirmed);
             }
 
             return new PaymentCancelResult(PaymentCancelOutcome.Cancelled, link.Id);
         }
         catch (AdyenApiException ex) when (ex.HttpStatus == HttpStatusCode.UnprocessableEntity)
         {
-            // Adyen refused the update. The payer may have paid between the read and the update, which only the link itself
-            // can tell; a link that is still active after all means the refusal was something else, and it is raised.
+            // Adyen refused the update. The payer may have paid between the read and the update, which only the link
+            // itself can tell; a link that is still active after all means the refusal was something else.
             var current = await client.GetPaymentLinkAsync(gatewayOrderId, ct);
             RequireLinkFor(current, gatewayOrderId);
             if (OutcomeOf(current) is { } settled)
@@ -193,65 +209,60 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
 
     /// <inheritdoc/>
     /// <remarks>
-    /// This overload carries no refund id, so every call gets a fresh <c>Idempotency-Key</c>: two refunds of the same amount
-    /// are both legitimate. The host calls <see cref="RefundAsync(RefundInstruction, CancellationToken)"/> instead.
+    /// This overload carries no refund id, so every call gets a fresh <c>Idempotency-Key</c>: two refunds of the same
+    /// amount are both legitimate. The host calls <see cref="RefundAsync(RefundInstruction, CancellationToken)"/>
+    /// instead.
     /// </remarks>
     public async Task<string> RefundAsync(string gatewayOrderId, long amountMinor, CancellationToken ct)
     {
         return await RefundCoreAsync(gatewayOrderId, amountMinor, null, 0, ct);
     }
 
-    /// <inheritdoc/>
-    /// <remarks>
-    /// The host's <see cref="RefundInstruction.RefundId"/> is kept at Adyen as the refund's reference and is also the
-    /// idempotency key: Adyen answers a repeated key with the answer of the first call, so a retry returns the same refund
-    /// reference and never refunds twice. The Checkout API offers no list of refunds, so the key is the only guard a retry has.
-    /// </remarks>
+    /// <inheritdoc/> <remarks> The host's <see cref="RefundInstruction.RefundId"/> is kept at Adyen as the refund's
+    /// reference and is also the idempotency key: Adyen answers a repeated key with the answer of the first call, so a
+    /// retry returns the same refund reference and never refunds twice. The Checkout API offers no list of refunds, so
+    /// the key is the only guard a retry has. Adyen keeps a key for a limited time, which the documentation puts at a
+    /// month or more; a retry after that is a new refund request. Adyen still refuses a refund beyond what the payment
+    /// captured, and the plugin refuses one beyond what the link was paid for together with
+    /// <see cref="RefundInstruction.AlreadyRefundedMinor"/>. </remarks>
     public async Task<string> RefundAsync(RefundInstruction instruction, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(instruction);
 
-        // A blank id would protect nothing and share one key between every refund that carries none, so it is refused before any call.
+        // A blank id would protect nothing and share one key between every refund that carries none, so it is refused
+        // before any call.
         ArgumentException.ThrowIfNullOrWhiteSpace(instruction.RefundId);
         ArgumentOutOfRangeException.ThrowIfNegative(instruction.AlreadyRefundedMinor);
-        return await RefundCoreAsync(instruction.GatewayOrderId, instruction.AmountMinor, instruction.RefundId, instruction.AlreadyRefundedMinor, ct);
+        return await RefundCoreAsync(
+            instruction.GatewayOrderId,
+            instruction.AmountMinor,
+            instruction.RefundId,
+            instruction.AlreadyRefundedMinor,
+            ct);
     }
 
     /// <inheritdoc/>
-    /// <exception cref="InvalidOperationException">The plugin is set to an unknown mode.</exception>
+    /// <exception cref="AdyenRefusalException">The plugin is set to an unknown mode.</exception>
     public async Task<PluginReply> HandleAsync(PluginCall call, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(call);
 
         // The settings are read per call, since the administrator may change them while the plugin is loaded.
         var mode = ConfiguredMode();
+        var keys = AdyenConfigKeys.For(mode);
         var endpoint = new AdyenWebhookEndpoint(
             mode,
-            Setting(AdyenConfigKeys.MerchantAccount(mode)),
-            Setting(AdyenConfigKeys.HmacKey(mode)),
+            Setting(keys.MerchantAccount),
+            Setting(keys.HmacKey),
             new AdyenNotificationReader(),
-            _store,
+            _references,
             _logger);
         return await endpoint.HandleAsync(call, ct);
     }
 
-    /// <summary>Gets the other environment.</summary>
-    /// <param name="mode">The mode.</param>
-    /// <returns>Live for test and test for live.</returns>
-    private static AdyenMode Opposite(AdyenMode mode)
-    {
-        return mode == AdyenMode.Test ? AdyenMode.Live : AdyenMode.Test;
-    }
-
-    /// <summary>Gets the name of a mode as the <c>mode</c> setting writes it.</summary>
-    /// <param name="mode">The mode.</param>
-    /// <returns>The name.</returns>
-    private static string ModeName(AdyenMode mode)
-    {
-        return mode == AdyenMode.Test ? TestModeName : LiveModeName;
-    }
-
-    /// <summary>Refuses an amount that is not above zero.</summary>
+    /// <summary>
+    /// Refuses an amount that is not above zero.
+    /// </summary>
     /// <param name="amountMinor">The amount in minor units.</param>
     /// <param name="paramName">The name of the parameter the amount came in.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="amountMinor"/> is zero or negative.</exception>
@@ -263,24 +274,31 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         }
     }
 
-    /// <summary>Refuses an answer that is not for the payment link that was asked about.</summary>
+    /// <summary>
+    /// Refuses an answer that is not for the payment link that was asked about.
+    /// </summary>
     /// <param name="link">The answer.</param>
     /// <param name="requestedId">The link id that was asked about.</param>
-    /// <exception cref="InvalidOperationException">The answer carries another link id.</exception>
+    /// <exception cref="AdyenRefusalException">The answer carries another link id.</exception>
     private static void RequireLinkFor(AdyenPaymentLink link, string requestedId)
     {
         if (!link.IsFor(requestedId))
         {
-            throw new InvalidOperationException("Adyen: the answer is not for the payment link that was asked for, so it is not acted on.");
+            throw new AdyenRefusalException(
+                AdyenFailureKind.AnswerForAnotherLink,
+                "Adyen: the answer is not for the payment link that was asked for, so it is not acted on.");
         }
     }
 
-    /// <summary>Works out how the cancellation of a link ends when nothing needs to be sent: it is expired, or it can no longer be expired.</summary>
+    /// <summary>
+    /// Works out how the cancellation of a link ends when nothing needs to be sent: it is expired, or it can no longer
+    /// be expired.
+    /// </summary>
     /// <param name="link">The payment link as Adyen reports it.</param>
     /// <returns>The result, or <see langword="null"/> when the link is active and so can be expired.</returns>
     private static PaymentCancelResult? OutcomeOf(AdyenPaymentLink link)
     {
-        return AdyenWire.Parse(link.Status, AdyenLinkStatus.Unknown) switch
+        return AdyenWire.ReadLinkStatus(link.Status) switch
         {
             AdyenLinkStatus.Active => null,
             AdyenLinkStatus.Expired => new PaymentCancelResult(PaymentCancelOutcome.AlreadyCancelled, link.Id),
@@ -288,18 +306,33 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         };
     }
 
-    /// <summary>Refunds a paid payment.</summary>
+    /// <summary>
+    /// Refunds a paid payment.
+    /// </summary>
     /// <param name="gatewayOrderId">The Adyen payment link id.</param>
     /// <param name="amountMinor">The amount in minor units.</param>
-    /// <param name="hostRefundId">The host's stable refund id, or <see langword="null"/> when the caller has none.</param>
-    /// <param name="alreadyRefundedMinor">What the host has already recorded as refunded through the payment before this refund.</param>
+    /// <param name="hostRefundId">
+    /// The host's stable refund id, or <see langword="null"/> when the caller has none.
+    /// </param>
+    /// <param name="alreadyRefundedMinor">
+    /// What the host has already recorded as refunded through the payment before this refund.
+    /// </param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>Adyen's reference of the refund request; the same one on a repeat under the same host refund id.</returns>
+    /// <returns>
+    /// Adyen's reference of the refund request; the same one on a repeat under the same host refund id.
+    /// </returns>
     /// <exception cref="ArgumentException"><paramref name="gatewayOrderId"/> is empty.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="amountMinor"/> is not above zero.</exception>
-    /// <exception cref="InvalidOperationException">The answer is for another link, the link is not paid, is in a currency this plugin does not charge in, holds no readable amount, would be refunded for more than it was paid, or the webhook has not yet recorded the payment reference.</exception>
-    /// <exception cref="AdyenApiException">Adyen refused the refund or could not be reached, or did not accept it.</exception>
-    private async Task<string> RefundCoreAsync(string gatewayOrderId, long amountMinor, string? hostRefundId, long alreadyRefundedMinor, CancellationToken ct)
+    /// <exception cref="AdyenRefusalException">
+    /// The answer is for another link, the link is not paid, is in a currency this plugin does not charge in, holds no
+    /// readable amount, would be refunded for more than it was paid, or the webhook has not yet recorded the payment
+    /// reference.
+    /// </exception>
+    /// <exception cref="AdyenApiException">
+    /// Adyen refused the refund or could not be reached, or did not accept it.
+    /// </exception>
+    private async Task<string> RefundCoreAsync(
+        string gatewayOrderId, long amountMinor, string? hostRefundId, long alreadyRefundedMinor, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gatewayOrderId);
         RequirePositiveAmount(amountMinor, nameof(amountMinor));
@@ -309,69 +342,92 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         RequireLinkFor(link, gatewayOrderId);
         if (!AdyenPaymentLinkStatusMapper.IsPaid(link))
         {
-            throw new InvalidOperationException("Adyen: the payment link is not paid, so it cannot be refunded.");
+            throw new AdyenRefusalException(
+                AdyenFailureKind.LinkNotPaid, "Adyen: the payment link is not paid, so it cannot be refunded.");
         }
 
         var currency = AdyenCurrencies.FromAlpha(link.CurrencyCode)
-            ?? throw new InvalidOperationException("Adyen: the payment link is in a currency this plugin does not charge in, so it cannot be refunded.");
+            ?? throw new AdyenRefusalException(
+                AdyenFailureKind.UnsupportedCurrency,
+                "Adyen: the payment link is in a currency this plugin does not charge in, so it cannot be refunded.");
         var paidMinor = link.AmountMinor
-            ?? throw new InvalidOperationException("Adyen: the payment link holds no amount that can be read, so it cannot be refunded.");
+            ?? throw new AdyenRefusalException(
+                AdyenFailureKind.AmountUnreadable,
+                "Adyen: the payment link holds no amount that can be read, so it cannot be refunded.");
 
         // Written as subtractions so that no sum can overflow. Adyen refuses a refund beyond the payment as well.
         if (amountMinor > paidMinor || alreadyRefundedMinor > paidMinor - amountMinor)
         {
-            throw new InvalidOperationException("Adyen: the refund would exceed what the payment link was paid for.");
+            throw new AdyenRefusalException(
+                AdyenFailureKind.RefundExceedsPayment,
+                "Adyen: the refund would exceed what the payment link was paid for.");
         }
 
         var paymentReference = await FindPaymentReferenceAsync(link, ct);
         var key = hostRefundId is null ? AdyenRequestIds.ForRefund() : AdyenRequestIds.ForRefund(hostRefundId);
         var refund = await client.CreateRefundAsync(paymentReference, currency, amountMinor, hostRefundId, key, ct);
-        var status = AdyenWire.Parse(refund.Status, AdyenRefundStatus.Unknown);
+        var status = AdyenWire.ReadRefundStatus(refund.Status);
         if (string.IsNullOrEmpty(refund.Id)
             || !string.Equals(refund.PaymentId, paymentReference, StringComparison.Ordinal)
             || status != AdyenRefundStatus.Received)
         {
-            _logger.LogWarning("Adyen refund of payment link {LinkId} ended with status {Status}", gatewayOrderId, status);
-            throw new AdyenApiException(AdyenOperation.CreateRefund, null, null);
+            _logger.LogWarning(
+                "Adyen refund of payment link {LinkId} ended with status {Status}", gatewayOrderId, status);
+            throw new AdyenApiException(AdyenOperation.CreateRefund, AdyenFailureKind.RefundNotAccepted);
         }
 
         return refund.Id;
     }
 
-    /// <summary>Reads the payment reference the webhook recorded for a paid payment link.</summary>
+    /// <summary>
+    /// Reads the payment reference the webhook recorded for a paid payment link.
+    /// </summary>
     /// <param name="link">The paid payment link.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The payment reference.</returns>
-    /// <exception cref="InvalidOperationException">The link carries no merchant reference, or no payment reference was recorded for it, which is a state that ends when Adyen's webhook arrives.</exception>
+    /// <exception cref="AdyenRefusalException">
+    /// The link carries no merchant reference, or no payment reference was recorded for it, which is a state that ends
+    /// when Adyen's webhook arrives.
+    /// </exception>
     private async Task<string> FindPaymentReferenceAsync(AdyenPaymentLink link, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(link.Reference))
         {
-            throw new InvalidOperationException("Adyen: the payment link carries no reference, so its payment cannot be found.");
+            throw new AdyenRefusalException(
+                AdyenFailureKind.LinkWithoutReference,
+                "Adyen: the payment link carries no reference, so its payment cannot be found.");
         }
 
-        var recorded = await _store.GetAsync(AdyenPaymentReferences.KeyFor(link.Reference), ct);
+        var recorded = await _references.FindAsync(link.Reference, ct);
         return string.IsNullOrWhiteSpace(recorded)
-            ? throw new InvalidOperationException("Adyen: the payment reference of this payment has not been received through the webhook, so it cannot be refunded yet. Check that the webhook of the merchant account points at this plugin's callback address.")
+            ? throw new AdyenRefusalException(
+                AdyenFailureKind.PaymentReferenceMissing,
+                "Adyen: the payment reference of this payment has not been received through the webhook, so it cannot "
+                + "be refunded yet. Check that the webhook of the merchant account points at this plugin's callback "
+                + "address.")
             : recorded;
     }
 
     /// <summary>
-    /// Called when Adyen does not know a link under the environment of the current mode. If the other mode is set up and Adyen
-    /// knows the link there, the payment was made in the other mode, which is a setup mistake the administrator must see, not a
-    /// payment that never completed. Only a missing link under the other environment counts as "not there"; any other answer
-    /// (a refused key, a rate limit, an outage, a timeout) is raised, since the question was not answered.
+    /// Called when Adyen does not know a link under the environment of the current mode. If the other mode is set up
+    /// and Adyen knows the link there, the payment was made in the other mode, which is a setup mistake the
+    /// administrator must see, not a payment that never completed. If the other mode is not set up there is nothing to
+    /// look in, so the missing link stays a missing link. Only a missing link under the other environment counts as
+    /// "not there"; any other answer (a refused key, a rate limit, an outage, a timeout) is raised, since the question
+    /// was not answered.
     /// </summary>
     /// <param name="linkId">The payment link id.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A task that completes when the check is done.</returns>
-    /// <exception cref="InvalidOperationException">The link exists in the other environment.</exception>
-    /// <exception cref="AdyenApiException">Adyen refused the look in the other environment for a reason other than a missing link, or could not be reached.</exception>
+    /// <exception cref="AdyenRefusalException">The link exists in the other environment.</exception>
+    /// <exception cref="AdyenApiException">
+    /// Adyen refused the look in the other environment for a reason other than a missing link, or could not be reached.
+    /// </exception>
     private async Task ThrowWhenInTheOtherModeAsync(string linkId, CancellationToken ct)
     {
         var mode = ConfiguredMode();
-        var other = Opposite(mode);
-        if (Setting(AdyenConfigKeys.ApiKey(other)) is null)
+        var other = AdyenModes.Opposite(mode);
+        if (!IsSetUp(other))
         {
             return;
         }
@@ -385,42 +441,87 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
             return;
         }
 
-        throw new InvalidOperationException(
-            $"Adyen: the payment link exists in {ModeName(other)} mode, but the plugin is set to {ModeName(mode)} mode. Set the '{AdyenConfigKeys.Mode}' setting to match the payment.");
+        throw new AdyenRefusalException(
+            AdyenFailureKind.OtherModeHasPayment,
+            $"Adyen: the payment link exists in {AdyenModes.NameOf(other)} mode, but the plugin is set to "
+            + $"{AdyenModes.NameOf(mode)} mode. Set the '{AdyenConfigKeys.Mode}' setting to match the payment.");
     }
 
-    /// <summary>Gets the low-level client for the plugin's current mode.</summary>
+    /// <summary>
+    /// Tells whether a mode has everything a client needs: a key that can be sent, a merchant account and, for live, a
+    /// valid URL prefix. It reads the settings and refuses nothing, so a look in the other mode never turns a setting
+    /// that is missing there into an error here.
+    /// </summary>
+    /// <param name="mode">The mode.</param>
+    /// <returns><see langword="true"/> when a client can be built for the mode.</returns>
+    private bool IsSetUp(AdyenMode mode)
+    {
+        var keys = AdyenConfigKeys.For(mode);
+        var apiKey = Setting(keys.ApiKey);
+        return apiKey is not null
+            && AdyenApiKeys.IsWellFormed(apiKey)
+            && Setting(keys.MerchantAccount) is not null
+            && (mode == AdyenMode.Test || AdyenUrlPrefixes.IsValid(Setting(AdyenConfigKeys.LiveUrlPrefix)))
+            && !SharesTheKeyWithTheOtherMode(mode, apiKey);
+    }
+
+    /// <summary>
+    /// Tells whether the other mode holds the same API key, which would leave the two environments indistinguishable.
+    /// </summary>
+    /// <param name="mode">The mode whose key is given.</param>
+    /// <param name="apiKey">The API key of that mode; never written to a log or a message.</param>
+    /// <returns><see langword="true"/> when the other mode's key is the same.</returns>
+    private bool SharesTheKeyWithTheOtherMode(AdyenMode mode, string apiKey)
+    {
+        var other = Setting(AdyenConfigKeys.For(AdyenModes.Opposite(mode)).ApiKey);
+        return string.Equals(other, apiKey, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Gets the low-level client for the plugin's current mode.
+    /// </summary>
     /// <returns>A configured <see cref="IAdyenApi"/>.</returns>
-    /// <exception cref="InvalidOperationException">The mode setting is not understood, or the settings of the mode are missing or unusable.</exception>
+    /// <exception cref="AdyenRefusalException">
+    /// The mode setting is not understood, or the settings of the mode are missing or unusable.
+    /// </exception>
     private IAdyenApi CreateClient()
     {
         return CreateClient(ConfiguredMode());
     }
 
     /// <summary>
-    /// Gets the low-level client for one mode. It holds no state beyond the settings, so it is built per call and a changed
-    /// setting takes effect at once. This is the only place a client is built.
+    /// Gets the low-level client for one mode. It holds no state beyond the settings, so it is built per call and a
+    /// changed setting takes effect at once. This is the only place a client is built.
     /// </summary>
     /// <param name="mode">The mode whose settings authorise the calls.</param>
     /// <returns>A configured <see cref="IAdyenApi"/>.</returns>
-    /// <exception cref="InvalidOperationException">The settings of the mode are missing or unusable, or the same API key is saved for both modes.</exception>
+    /// <exception cref="AdyenRefusalException">
+    /// The settings of the mode are missing or unusable, or the same API key is saved for both modes.
+    /// </exception>
     private IAdyenApi CreateClient(AdyenMode mode)
     {
-        var apiKey = RequiredSetting(AdyenConfigKeys.ApiKey(mode));
-        var merchantAccount = RequiredSetting(AdyenConfigKeys.MerchantAccount(mode));
+        var keys = AdyenConfigKeys.For(mode);
+        var apiKey = RequiredSetting(keys.ApiKey);
+        var merchantAccount = RequiredSetting(keys.MerchantAccount);
         var liveUrlPrefix = mode == AdyenMode.Live ? RequiredSetting(AdyenConfigKeys.LiveUrlPrefix) : null;
 
-        // An Adyen key carries no marker of its environment, so the one thing that can be checked before a call is that the two
-        // modes are not given the same key. The message names the settings, never the key.
-        if (string.Equals(Setting(AdyenConfigKeys.ApiKey(Opposite(mode))), apiKey, StringComparison.Ordinal))
+        // An Adyen key carries no marker of its environment, so the one thing that can be checked before a call is that
+        // the two modes are not given the same key. The message names the settings, never the key.
+        if (SharesTheKeyWithTheOtherMode(mode, apiKey))
         {
-            throw new InvalidOperationException($"Adyen: the '{AdyenConfigKeys.TestApiKey}' and '{AdyenConfigKeys.LiveApiKey}' settings hold the same key, so the environments cannot be told apart.");
+            throw new AdyenRefusalException(
+                AdyenFailureKind.SameKeyForBothModes,
+                $"Adyen: the '{AdyenConfigKeys.TestApiKey}' and '{AdyenConfigKeys.LiveApiKey}' settings hold the same "
+                + "key, so the environments cannot be told apart.");
         }
 
-        return new AdyenApiClient(_http, new AdyenClientOptions(mode, apiKey, merchantAccount, liveUrlPrefix), _logger);
+        var options = new AdyenClientOptions(mode, apiKey, merchantAccount, liveUrlPrefix);
+        return new AdyenApiClient(_http, options, _logger);
     }
 
-    /// <summary>Reads a setting, without the spaces a pasted value often carries.</summary>
+    /// <summary>
+    /// Reads a setting, without the spaces a pasted value often carries.
+    /// </summary>
     /// <param name="key">The setting key.</param>
     /// <returns>The trimmed value, or <see langword="null"/> when the setting is empty.</returns>
     private string? Setting(string key)
@@ -429,41 +530,43 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         return string.IsNullOrEmpty(value) ? null : value;
     }
 
-    /// <summary>Reads a required setting, throwing when it is not configured.</summary>
+    /// <summary>
+    /// Reads a required setting, throwing when it is not configured.
+    /// </summary>
     /// <param name="key">The setting key.</param>
     /// <returns>The trimmed value.</returns>
-    /// <exception cref="InvalidOperationException">The setting is missing or empty.</exception>
+    /// <exception cref="AdyenRefusalException">The setting is missing or empty.</exception>
     private string RequiredSetting(string key)
     {
-        return Setting(key) ?? throw new InvalidOperationException($"Adyen: '{key}' setting is required.");
+        return Setting(key) ?? throw new AdyenRefusalException(
+            AdyenFailureKind.SettingMissing, $"Adyen: '{key}' setting is required.");
     }
 
-    /// <summary>Reads the <c>mode</c> setting; an empty one means test, so a half-configured plugin moves no real money.</summary>
+    /// <summary>
+    /// Reads the <c>mode</c> setting; an empty one means test, so a half set up plugin moves no real money.
+    /// </summary>
     /// <returns>The mode.</returns>
-    /// <exception cref="InvalidOperationException">The setting holds something other than <c>test</c> or <c>live</c>.</exception>
+    /// <exception cref="AdyenRefusalException">The setting holds something other than a mode word.</exception>
     private AdyenMode ConfiguredMode()
     {
-        var raw = Setting(AdyenConfigKeys.Mode);
-        if (raw is null)
-        {
-            return AdyenMode.Test;
-        }
-
-        return raw.ToLowerInvariant() switch
-        {
-            TestModeName => AdyenMode.Test,
-            LiveModeName => AdyenMode.Live,
-            _ => throw new InvalidOperationException($"Adyen: the '{AdyenConfigKeys.Mode}' setting must be '{TestModeName}' or '{LiveModeName}'."),
-        };
+        return AdyenModes.Read(Setting(AdyenConfigKeys.Mode))
+            ?? throw new AdyenRefusalException(
+                AdyenFailureKind.SettingInvalid,
+                $"Adyen: the '{AdyenConfigKeys.Mode}' setting must be '{AdyenModes.NameOf(AdyenMode.Test)}' or "
+                + $"'{AdyenModes.NameOf(AdyenMode.Live)}'.");
     }
 
-    /// <summary>Reads the <c>currency</c> setting, defaulting to euros.</summary>
+    /// <summary>
+    /// Reads the <c>currency</c> setting, defaulting to euros.
+    /// </summary>
     /// <returns>The currency.</returns>
-    /// <exception cref="InvalidOperationException">The setting names a currency this plugin does not charge in.</exception>
+    /// <exception cref="AdyenRefusalException">The setting names a currency this plugin does not charge in.</exception>
     private AdyenCurrency ConfiguredCurrency()
     {
         var alpha = Setting(AdyenConfigKeys.Currency) ?? DefaultCurrency;
         return AdyenCurrencies.FromAlpha(alpha)
-            ?? throw new InvalidOperationException($"Adyen: '{alpha}' is not a currency this plugin charges in.");
+            ?? throw new AdyenRefusalException(
+                AdyenFailureKind.UnsupportedCurrency,
+                $"Adyen: '{alpha}' is not a currency this plugin charges in.");
     }
 }

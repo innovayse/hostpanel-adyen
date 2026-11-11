@@ -3,52 +3,98 @@ using Innovayse.Hostpanel.Plugins.Adyen.Domain.Enums;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Domain;
 
-/// <summary>Reading Adyen's status words into enums, and writing them back.</summary>
+/// <summary>
+/// Reading Adyen's status words exactly as documented, and the one word the plugin sends.
+/// </summary>
 public sealed class AdyenWireTests
 {
-    /// <summary>A status word is read in any case, and the camel case word of Adyen's JSON reads too.</summary>
+    /// <summary>
+    /// A documented status word of a payment link reads into its status.
+    /// </summary>
     /// <param name="raw">The word.</param>
-    /// <param name="expected">The name of the member it names.</param>
+    /// <param name="expected">The name of the status it names.</param>
     [Theory]
     [InlineData("active", nameof(AdyenLinkStatus.Active))]
-    [InlineData("COMPLETED", nameof(AdyenLinkStatus.Completed))]
     [InlineData("paymentPending", nameof(AdyenLinkStatus.PaymentPending))]
-    [InlineData("Expired", nameof(AdyenLinkStatus.Expired))]
+    [InlineData("expired", nameof(AdyenLinkStatus.Expired))]
+    [InlineData("completed", nameof(AdyenLinkStatus.Completed))]
     [InlineData("paid", nameof(AdyenLinkStatus.Paid))]
-    public void Parse_ReadsAWordInAnyCase(string raw, string expected)
+    public void ReadLinkStatus_ADocumentedWord_ReadsItsStatus(string raw, string expected)
     {
-        Assert.Equal(expected, AdyenWire.Parse(raw, AdyenLinkStatus.Unknown).ToString());
+        Assert.Equal(expected, AdyenWire.ReadLinkStatus(raw).ToString());
     }
 
-    /// <summary>A word that is missing, empty, numeric, a list or not a member answers the unknown member, and is never added up into another member.</summary>
+    /// <summary>
+    /// A word that is not exactly a documented one is unknown: another case, a number, a list, a space or nothing, so a
+    /// list of two statuses is never added up into a third.
+    /// </summary>
     /// <param name="raw">The word.</param>
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("5")]
+    [InlineData("-1")]
+    [InlineData("Active")]
+    [InlineData("COMPLETED")]
+    [InlineData("paymentpending")]
+    [InlineData(" active")]
     [InlineData("active,expired")]
     [InlineData("active, expired")]
     [InlineData("active expired")]
-    [InlineData("-1")]
     [InlineData("refused")]
-    public void Parse_AnswersUnknownForAnythingItDoesNotUnderstand(string? raw)
+    public void ReadLinkStatus_AWordThatIsNotExactlyDocumented_IsUnknown(string? raw)
     {
-        Assert.Equal(AdyenLinkStatus.Unknown, AdyenWire.Parse(raw, AdyenLinkStatus.Unknown));
+        Assert.Equal(AdyenLinkStatus.Unknown, AdyenWire.ReadLinkStatus(raw));
     }
 
-    /// <summary>An event code in capitals reads into its member.</summary>
+    /// <summary>
+    /// The authorisation event code in its documented capitals reads into the authorisation event.
+    /// </summary>
     [Fact]
-    public void Parse_ReadsAnEventCode()
+    public void ReadEventCode_AUTHORISATION_IsAnAuthorisation()
     {
-        Assert.Equal(AdyenEventCode.Authorisation, AdyenWire.Parse("AUTHORISATION", AdyenEventCode.Unknown));
-        Assert.Equal(AdyenEventCode.Unknown, AdyenWire.Parse("REFUND", AdyenEventCode.Unknown));
+        Assert.Equal(AdyenEventCode.Authorisation, AdyenWire.ReadEventCode("AUTHORISATION"));
     }
 
-    /// <summary>A member is written as the camel case word Adyen's JSON uses.</summary>
-    [Fact]
-    public void Word_WritesTheCamelCaseWord()
+    /// <summary>
+    /// Any other event code, in any case, is unknown.
+    /// </summary>
+    /// <param name="raw">The code.</param>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("authorisation")]
+    [InlineData("Authorisation")]
+    [InlineData("AUTHORISATION ")]
+    [InlineData("REFUND")]
+    [InlineData("CAPTURE")]
+    public void ReadEventCode_AnyOtherCode_IsUnknown(string? raw)
     {
-        Assert.Equal("expired", AdyenWire.Word(AdyenLinkStatus.Expired));
-        Assert.Equal("paymentPending", AdyenWire.Word(AdyenLinkStatus.PaymentPending));
+        Assert.Equal(AdyenEventCode.Unknown, AdyenWire.ReadEventCode(raw));
+    }
+
+    /// <summary>
+    /// The documented word of an accepted refund request reads into received, and nothing else does.
+    /// </summary>
+    /// <param name="raw">The word.</param>
+    /// <param name="expected">The name of the status it reads into.</param>
+    [Theory]
+    [InlineData("received", nameof(AdyenRefundStatus.Received))]
+    [InlineData("Received", nameof(AdyenRefundStatus.Unknown))]
+    [InlineData("pending", nameof(AdyenRefundStatus.Unknown))]
+    [InlineData("", nameof(AdyenRefundStatus.Unknown))]
+    [InlineData(null, nameof(AdyenRefundStatus.Unknown))]
+    public void ReadRefundStatus_AWord_ReadsOnlyTheDocumentedOne(string? raw, string expected)
+    {
+        Assert.Equal(expected, AdyenWire.ReadRefundStatus(raw).ToString());
+    }
+
+    /// <summary>
+    /// The word that expires a link is the documented lower case word, whatever the enum is called.
+    /// </summary>
+    [Fact]
+    public void ExpiredWord_TheConstant_IsTheDocumentedLowerCaseWord()
+    {
+        Assert.Equal("expired", AdyenWire.ExpiredWord);
     }
 }

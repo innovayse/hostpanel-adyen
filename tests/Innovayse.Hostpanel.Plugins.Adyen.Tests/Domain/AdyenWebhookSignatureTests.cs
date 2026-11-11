@@ -3,91 +3,105 @@ using Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Domain;
 
-/// <summary>The HMAC signature of a webhook notification item.</summary>
+/// <summary>
+/// The HMAC signature of a webhook notification item.
+/// </summary>
 public sealed class AdyenWebhookSignatureTests
 {
-    /// <summary>Builds a notification item for the sample payment, with the given signature.</summary>
+    /// <summary>
+    /// The HMAC key of the test vector in Adyen's webhook documentation.
+    /// </summary>
+    private const string DocumentedKey = "44782DEF547AAA06C910C43932B1EB0C71FC68D9D0C057550C48EC2ACF6BA056";
+
+    /// <summary>
+    /// The signature Adyen's documentation gives for the data
+    /// <c>7914073381342284::TestMerchant:TestPayment-1407325143704:1130:EUR:AUTHORISATION:true</c> under that key.
+    /// </summary>
+    private const string DocumentedSignature = "coqCmt/IZ4E3CzPvMY8zTjQVL5hYJUiBRg8UU+iCWo0=";
+
+    /// <summary>
+    /// Builds the item of the documented test vector, with a signature and a merchant reference of choice.
+    /// </summary>
     /// <param name="signature">The signature the item carries.</param>
     /// <param name="reference">The merchant reference.</param>
+    /// <param name="success">The outcome.</param>
     /// <returns>The item.</returns>
-    private static AdyenNotification ItemWith(string? signature, string reference = AdyenSamples.Reference)
+    private static AdyenNotification Vector(
+        string? signature = DocumentedSignature, string reference = "TestPayment-1407325143704", bool success = true)
     {
         return new AdyenNotification(
             false,
-            AdyenSamples.PspReference,
+            "7914073381342284",
             null,
-            GatewayHarness.TestMerchantAccount,
+            "TestMerchant",
             reference,
-            "1050",
+            "1130",
             "EUR",
             "AUTHORISATION",
-            true,
+            success,
             signature);
     }
 
-    /// <summary>The computed signature equals the one written out field by field from the documented scheme.</summary>
+    /// <summary>
+    /// The item of the vector Adyen documents is valid under the documented key. The test states the documented data
+    /// and signature and does not compute either, so it holds the plugin to Adyen's scheme and not to itself.
+    /// </summary>
     [Fact]
-    public void Compute_FollowsTheDocumentedScheme()
+    public void IsValid_TheDocumentedTestVector_IsValid()
     {
-        var expected = AdyenSamples.Sign(
-            GatewayHarness.TestHmacKey,
-            AdyenSamples.PspReference,
-            string.Empty,
-            GatewayHarness.TestMerchantAccount,
-            AdyenSamples.Reference,
-            "1050",
-            "EUR",
-            "AUTHORISATION",
-            "true");
-
-        Assert.Equal(expected, AdyenWebhookSignature.Compute(ItemWith(null), GatewayHarness.TestHmacKey));
+        Assert.True(AdyenWebhookSignature.IsValid(Vector(), DocumentedKey));
     }
 
-    /// <summary>A colon or a backslash inside a field is escaped, so two different items cannot sign alike.</summary>
+    /// <summary>
+    /// The documented key is accepted in lower case as well, since it is hexadecimal.
+    /// </summary>
     [Fact]
-    public void Compute_EscapesColonsAndBackslashes()
+    public void IsValid_TheDocumentedKeyInLowerCase_IsValid()
     {
-        var expected = AdyenSamples.Sign(
-            GatewayHarness.TestHmacKey,
-            AdyenSamples.PspReference,
+        Assert.True(AdyenWebhookSignature.IsValid(Vector(), DocumentedKey.ToLowerInvariant()));
+    }
+
+    /// <summary>
+    /// A changed field, another key, a wrong or missing signature and an unusable key all make the item invalid.
+    /// </summary>
+    [Fact]
+    public void IsValid_AnythingButTheDocumentedVector_IsInvalid()
+    {
+        Assert.False(AdyenWebhookSignature.IsValid(Vector(reference: "TestPayment-OTHER"), DocumentedKey));
+        Assert.False(AdyenWebhookSignature.IsValid(Vector(success: false), DocumentedKey));
+        Assert.False(AdyenWebhookSignature.IsValid(Vector(), GatewayHarness.LiveHmacKey));
+        Assert.False(AdyenWebhookSignature.IsValid(Vector("c2lnbmF0dXJl"), DocumentedKey));
+        Assert.False(AdyenWebhookSignature.IsValid(Vector(DocumentedSignature + "A"), DocumentedKey));
+        Assert.False(AdyenWebhookSignature.IsValid(Vector(null), DocumentedKey));
+        Assert.False(AdyenWebhookSignature.IsValid(Vector(string.Empty), DocumentedKey));
+        Assert.False(AdyenWebhookSignature.IsValid(Vector(), "not-hex"));
+    }
+
+    /// <summary>
+    /// A colon or a backslash inside a field is escaped, so an item whose field holds one is valid under the escaped
+    /// data, which the helper of the tests writes out field by field.
+    /// </summary>
+    [Fact]
+    public void IsValid_AFieldWithAColonAndABackslash_IsValidUnderTheEscapedData()
+    {
+        var signature = AdyenSamples.Sign(
+            DocumentedKey,
+            "7914073381342284",
             string.Empty,
-            GatewayHarness.TestMerchantAccount,
+            "TestMerchant",
             "A:B\\C",
-            "1050",
+            "1130",
             "EUR",
             "AUTHORISATION",
             "true");
 
-        Assert.Equal(expected, AdyenWebhookSignature.Compute(ItemWith(null, "A:B\\C"), GatewayHarness.TestHmacKey));
-        Assert.NotEqual(
-            AdyenWebhookSignature.Compute(ItemWith(null, "A:B"), GatewayHarness.TestHmacKey),
-            AdyenWebhookSignature.Compute(ItemWith(null, "A\\:B"), GatewayHarness.TestHmacKey));
+        Assert.True(AdyenWebhookSignature.IsValid(Vector(signature, "A:B\\C"), DocumentedKey));
+        Assert.False(AdyenWebhookSignature.IsValid(Vector(signature, "A:B:C"), DocumentedKey));
     }
 
-    /// <summary>An item carrying the signature of its own fields is valid.</summary>
-    [Fact]
-    public void IsValid_AcceptsTheCorrectSignature()
-    {
-        var signature = AdyenWebhookSignature.Compute(ItemWith(null), GatewayHarness.TestHmacKey);
-
-        Assert.True(AdyenWebhookSignature.IsValid(ItemWith(signature), GatewayHarness.TestHmacKey));
-    }
-
-    /// <summary>A changed field, a signature made with another key, a wrong or missing signature and a key that is not hexadecimal all make an item invalid.</summary>
-    [Fact]
-    public void IsValid_RefusesEverythingElse()
-    {
-        var signature = AdyenWebhookSignature.Compute(ItemWith(null), GatewayHarness.TestHmacKey);
-
-        Assert.False(AdyenWebhookSignature.IsValid(ItemWith(signature, "INV-OTHER"), GatewayHarness.TestHmacKey));
-        Assert.False(AdyenWebhookSignature.IsValid(ItemWith(signature), GatewayHarness.LiveHmacKey));
-        Assert.False(AdyenWebhookSignature.IsValid(ItemWith("c2lnbmF0dXJl"), GatewayHarness.TestHmacKey));
-        Assert.False(AdyenWebhookSignature.IsValid(ItemWith(null), GatewayHarness.TestHmacKey));
-        Assert.False(AdyenWebhookSignature.IsValid(ItemWith(string.Empty), GatewayHarness.TestHmacKey));
-        Assert.False(AdyenWebhookSignature.IsValid(ItemWith(signature), "not-hex"));
-    }
-
-    /// <summary>A key is well formed when it is not empty and holds an even number of hexadecimal digits.</summary>
+    /// <summary>
+    /// A key is well formed when it is not empty and holds an even number of hexadecimal digits.
+    /// </summary>
     /// <param name="key">The key.</param>
     /// <param name="expected">Whether it is usable.</param>
     [Theory]
@@ -98,7 +112,7 @@ public sealed class AdyenWebhookSignatureTests
     [InlineData("447", false)]
     [InlineData("44782DEF547AAA0G", false)]
     [InlineData("44 78", false)]
-    public void IsWellFormedKey_ChecksTheShape(string? key, bool expected)
+    public void IsWellFormedKey_AKey_IsCheckedForItsShape(string? key, bool expected)
     {
         Assert.Equal(expected, AdyenWebhookSignature.IsWellFormedKey(key));
     }

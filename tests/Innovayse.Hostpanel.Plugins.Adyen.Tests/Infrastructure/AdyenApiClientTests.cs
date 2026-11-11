@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Hostpanel.Sdk.Plugins.Payment;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain.Enums;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure;
@@ -9,46 +10,76 @@ using Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Infrastructure;
 
-/// <summary>The API client: where it calls, how it authenticates, how it reads answers, and what a failure reveals.</summary>
+/// <summary>
+/// The API client: where it calls, how it authenticates, how it reads answers, and what a failure reveals.
+/// </summary>
 public sealed class AdyenApiClientTests
 {
-    /// <summary>The euro, the currency of every request in these tests.</summary>
+    /// <summary>
+    /// The euro, the currency of every request in these tests.
+    /// </summary>
     private static readonly AdyenCurrency Euro = new("EUR", "978");
 
-    /// <summary>The fake Adyen the client talks to.</summary>
+    /// <summary>
+    /// The fake Adyen the client talks to.
+    /// </summary>
     private readonly FakeHttpMessageHandler _handler = new();
 
-    /// <summary>The logger the client writes to.</summary>
+    /// <summary>
+    /// The logger the client writes to.
+    /// </summary>
     private readonly CapturingLogger<AdyenApiClientTests> _logger = new();
 
-    /// <summary>Builds a client for test mode.</summary>
+    /// <summary>
+    /// Posts a create call for the sample instruction.
+    /// </summary>
+    /// <param name="client">The client.</param>
+    /// <param name="instruction">The instruction; the sample one when <see langword="null"/>.</param>
+    /// <returns>The created link.</returns>
+    private static Task<AdyenPaymentLink> CreateAsync(AdyenApiClient client, PaymentInstruction? instruction = null)
+    {
+        return client.CreatePaymentLinkAsync(
+            instruction ?? AdyenSamples.Instruction(), AdyenSamples.Reference, Euro, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Builds a client for test mode over a handler.
+    /// </summary>
+    /// <param name="handler">The handler; the one of the test when <see langword="null"/>.</param>
     /// <returns>The client.</returns>
-    private AdyenApiClient TestClient()
+    private AdyenApiClient TestClient(FakeHttpMessageHandler? handler = null)
     {
         return new AdyenApiClient(
-            new HttpClient(_handler),
+            new HttpClient(handler ?? _handler),
             new AdyenClientOptions(AdyenMode.Test, GatewayHarness.TestApiKey, GatewayHarness.TestMerchantAccount, null),
             _logger);
     }
 
-    /// <summary>Builds a client for live mode.</summary>
+    /// <summary>
+    /// Builds a client for live mode.
+    /// </summary>
     /// <returns>The client.</returns>
     private AdyenApiClient LiveClient()
     {
-        return new AdyenApiClient(
-            new HttpClient(_handler),
-            new AdyenClientOptions(AdyenMode.Live, GatewayHarness.LiveApiKey, GatewayHarness.LiveMerchantAccount, GatewayHarness.LiveUrlPrefix),
-            _logger);
+        var options = new AdyenClientOptions(
+            AdyenMode.Live,
+            GatewayHarness.LiveApiKey,
+            GatewayHarness.LiveMerchantAccount,
+            GatewayHarness.LiveUrlPrefix);
+        return new AdyenApiClient(new HttpClient(_handler), options, _logger);
     }
 
-    /// <summary>Creating a link posts to the test host with the key in the key header, an idempotency key and a JSON body with the amount in minor units.</summary>
+    /// <summary>
+    /// Creating a link posts to the test host with the key in the key header and an idempotency key.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task CreatePaymentLinkAsync_PostsToTheTestHostWithTheKeyAndAnIdempotencyKey()
+    public async Task CreatePaymentLinkAsync_InTestMode_PostsToTheTestHostWithTheKeyAndAnIdempotencyKey()
     {
-        _handler.Reply(HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
+        _handler.Reply(
+            HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
 
-        var link = await TestClient().CreatePaymentLinkAsync(AdyenSamples.Instruction(), Euro, CancellationToken.None);
+        var link = await CreateAsync(TestClient());
 
         var request = Assert.Single(_handler.Requests);
         Assert.Equal("checkout-test.adyen.com", request.Host);
@@ -59,20 +90,37 @@ public sealed class AdyenApiClientTests
         Assert.Equal(AdyenSamples.LinkId, link.Id);
         Assert.Equal(AdyenSamples.PageUrl, link.Url);
         Assert.Equal(1050, link.AmountMinor);
-
-        using var body = JsonDocument.Parse(request.Body);
-        Assert.Equal(1050, body.RootElement.GetProperty("amount").GetProperty("value").GetInt64());
-        Assert.Equal("EUR", body.RootElement.GetProperty("amount").GetProperty("currency").GetString());
-        Assert.Equal(GatewayHarness.TestMerchantAccount, body.RootElement.GetProperty("merchantAccount").GetString());
-        Assert.Equal(AdyenSamples.Reference, body.RootElement.GetProperty("reference").GetString());
-        Assert.Equal(AdyenSamples.ReturnUrl, body.RootElement.GetProperty("returnUrl").GetString());
-        Assert.Equal("en-US", body.RootElement.GetProperty("shopperLocale").GetString());
     }
 
-    /// <summary>Live mode calls the live host built from the prefix, on the live path, with the live key.</summary>
+    /// <summary>
+    /// The body carries the amount in minor units, the merchant account, the reference, the return address and the
+    /// locale.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetPaymentLinkAsync_InLiveModeCallsTheLiveHost()
+    public async Task CreatePaymentLinkAsync_TheSampleInstruction_SendsTheDocumentedFields()
+    {
+        _handler.Reply(
+            HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
+
+        await CreateAsync(TestClient());
+
+        using var body = JsonDocument.Parse(Assert.Single(_handler.Requests).Body);
+        var root = body.RootElement;
+        Assert.Equal(1050, root.GetProperty("amount").GetProperty("value").GetInt64());
+        Assert.Equal("EUR", root.GetProperty("amount").GetProperty("currency").GetString());
+        Assert.Equal(GatewayHarness.TestMerchantAccount, root.GetProperty("merchantAccount").GetString());
+        Assert.Equal(AdyenSamples.Reference, root.GetProperty("reference").GetString());
+        Assert.Equal(AdyenSamples.ReturnUrl, root.GetProperty("returnUrl").GetString());
+        Assert.Equal("en-US", root.GetProperty("shopperLocale").GetString());
+    }
+
+    /// <summary>
+    /// Live mode calls the live host built from the prefix, on the live path, with the live key.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_InLiveMode_CallsTheLiveHostWithTheLiveKey()
     {
         _handler.Reply(HttpMethod.Get, AdyenSamples.LiveLinkPath, HttpStatusCode.OK, AdyenSamples.Link());
 
@@ -84,76 +132,102 @@ public sealed class AdyenApiClientTests
         Assert.False(request.Headers.ContainsKey("Idempotency-Key"));
     }
 
-    /// <summary>The same instruction sends the same idempotency key and a changed one sends another.</summary>
+    /// <summary>
+    /// The same instruction sends the same idempotency key and a changed one sends another.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task CreatePaymentLinkAsync_KeysTheCallByTheRequest()
+    public async Task CreatePaymentLinkAsync_TheSameAndAChangedRequest_ShareAndDifferInTheKey()
     {
-        _handler.Reply(HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
+        _handler.Reply(
+            HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
         var client = TestClient();
 
-        await client.CreatePaymentLinkAsync(AdyenSamples.Instruction(), Euro, CancellationToken.None);
-        await client.CreatePaymentLinkAsync(AdyenSamples.Instruction(), Euro, CancellationToken.None);
-        await client.CreatePaymentLinkAsync(AdyenSamples.Instruction(amountMinor: 2000), Euro, CancellationToken.None);
+        await CreateAsync(client);
+        await CreateAsync(client);
+        await CreateAsync(client, AdyenSamples.Instruction(amountMinor: 2000));
 
         var keys = _handler.Requests.Select(r => r.Headers["Idempotency-Key"]).ToArray();
         Assert.Equal(keys[0], keys[1]);
         Assert.NotEqual(keys[0], keys[2]);
     }
 
-    /// <summary>The description is cut to what Adyen shows, without splitting a character, and the order number stands in for a blank one.</summary>
+    /// <summary>
+    /// The description is cut to what Adyen shows, without splitting a character.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task CreatePaymentLinkAsync_CutsALongDescriptionWithoutBreakingACharacter()
+    public async Task CreatePaymentLinkAsync_ALongDescription_IsCutWithoutBreakingACharacter()
     {
-        _handler.Reply(HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
-        var client = TestClient();
+        _handler.Reply(
+            HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
 
-        await client.CreatePaymentLinkAsync(AdyenSamples.Instruction(description: new string('a', 279) + "\U0001F600tail"), Euro, CancellationToken.None);
-        await client.CreatePaymentLinkAsync(AdyenSamples.Instruction(description: "  "), Euro, CancellationToken.None);
+        await CreateAsync(TestClient(), AdyenSamples.Instruction(description: new string('a', 279) + "\U0001F600tail"));
 
-        using var cut = JsonDocument.Parse(_handler.Requests[0].Body);
-        var description = cut.RootElement.GetProperty("description").GetString();
-        Assert.Equal(new string('a', 279), description);
-        using var blank = JsonDocument.Parse(_handler.Requests[1].Body);
-        Assert.Equal(AdyenSamples.Reference, blank.RootElement.GetProperty("description").GetString());
+        using var body = JsonDocument.Parse(Assert.Single(_handler.Requests).Body);
+        Assert.Equal(new string('a', 279), body.RootElement.GetProperty("description").GetString());
     }
 
-    /// <summary>A language with no locale sends none.</summary>
+    /// <summary>
+    /// A blank description is replaced by the order number the host knows the payment by.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task CreatePaymentLinkAsync_SendsNoLocaleForAnUnknownLanguage()
+    public async Task CreatePaymentLinkAsync_ABlankDescription_IsTheOrderNumber()
     {
-        _handler.Reply(HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
+        _handler.Reply(
+            HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
 
-        await TestClient().CreatePaymentLinkAsync(AdyenSamples.Instruction(language: "hy"), Euro, CancellationToken.None);
+        await CreateAsync(TestClient(), AdyenSamples.Instruction(description: "  "));
 
-        using var body = JsonDocument.Parse(_handler.Requests[0].Body);
+        using var body = JsonDocument.Parse(Assert.Single(_handler.Requests).Body);
+        Assert.Equal(AdyenSamples.OrderNumber, body.RootElement.GetProperty("description").GetString());
+    }
+
+    /// <summary>
+    /// A language with no locale sends none.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task CreatePaymentLinkAsync_ALanguageWithoutALocale_SendsNoLocale()
+    {
+        _handler.Reply(
+            HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
+
+        await CreateAsync(TestClient(), AdyenSamples.Instruction(language: "hy"));
+
+        using var body = JsonDocument.Parse(Assert.Single(_handler.Requests).Body);
         Assert.False(body.RootElement.TryGetProperty("shopperLocale", out _));
     }
 
-    /// <summary>Expiring a link patches it with the expired word.</summary>
+    /// <summary>
+    /// Expiring a link patches it with the documented expired word.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task ExpirePaymentLinkAsync_PatchesTheStatusToExpired()
+    public async Task ExpirePaymentLinkAsync_ALink_PatchesTheStatusToExpired()
     {
         _handler.Reply(HttpMethod.Patch, AdyenSamples.TestLinkPath, HttpStatusCode.OK, AdyenSamples.Link("expired"));
 
         var link = await TestClient().ExpirePaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None);
 
-        using var body = JsonDocument.Parse(_handler.Requests[0].Body);
+        using var body = JsonDocument.Parse(Assert.Single(_handler.Requests).Body);
         Assert.Equal("expired", body.RootElement.GetProperty("status").GetString());
         Assert.Equal("expired", link.Status);
     }
 
-    /// <summary>A refund posts the amount, the merchant account and the host refund id as the reference, under the key it is given, to the escaped payment reference.</summary>
+    /// <summary>
+    /// A refund posts the amount, the merchant account and the host refund id as the reference, under the key it is
+    /// given.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task CreateRefundAsync_PostsTheAmountTheReferenceAndTheKey()
+    public async Task CreateRefundAsync_AHostRefundId_PostsTheAmountTheReferenceAndTheKey()
     {
         _handler.Reply(HttpMethod.Post, AdyenSamples.TestRefundsPath, HttpStatusCode.Created, AdyenSamples.Refund());
 
-        var refund = await TestClient().CreateRefundAsync(AdyenSamples.PspReference, Euro, 500, AdyenSamples.HostRefundId, "key-1", CancellationToken.None);
+        var refund = await TestClient().CreateRefundAsync(
+            AdyenSamples.PspReference, Euro, 500, AdyenSamples.HostRefundId, "key-1", CancellationToken.None);
 
         var request = Assert.Single(_handler.Requests);
         Assert.Equal("key-1", request.Headers["Idempotency-Key"]);
@@ -166,56 +240,84 @@ public sealed class AdyenApiClientTests
         Assert.Equal("received", refund.Status);
     }
 
-    /// <summary>A refund without a host refund id sends no reference.</summary>
+    /// <summary>
+    /// A refund without a host refund id sends no reference.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task CreateRefundAsync_WithoutAHostRefundId_SendsNoReference()
+    public async Task CreateRefundAsync_NoHostRefundId_SendsNoReference()
     {
         _handler.Reply(HttpMethod.Post, AdyenSamples.TestRefundsPath, HttpStatusCode.Created, AdyenSamples.Refund());
 
-        await TestClient().CreateRefundAsync(AdyenSamples.PspReference, Euro, 500, null, "key-1", CancellationToken.None);
+        await TestClient(
+            ).CreateRefundAsync(AdyenSamples.PspReference, Euro, 500, null, "key-1", CancellationToken.None);
 
-        using var body = JsonDocument.Parse(_handler.Requests[0].Body);
+        using var body = JsonDocument.Parse(Assert.Single(_handler.Requests).Body);
         Assert.False(body.RootElement.TryGetProperty("reference", out _));
     }
 
-    /// <summary>A payment reference that tries to change the path is escaped, so it can never reach another endpoint.</summary>
+    /// <summary>
+    /// A payment reference that tries to change the path is escaped, so it can never reach another endpoint.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task CreateRefundAsync_EscapesThePaymentReference()
+    public async Task CreateRefundAsync_APaymentReferenceWithPathCharacters_IsEscaped()
     {
-        _handler.Reply(HttpMethod.Post, "/v71/payments/a%2Fb%3Fc/refunds", HttpStatusCode.Created, AdyenSamples.Refund());
+        _handler.Reply(
+            HttpMethod.Post, "/v71/payments/a%2Fb%3Fc/refunds", HttpStatusCode.Created, AdyenSamples.Refund());
 
         await TestClient().CreateRefundAsync("a/b?c", Euro, 500, null, "key-1", CancellationToken.None);
 
-        Assert.Equal("/v71/payments/a%2Fb%3Fc/refunds", _handler.Requests[0].Path);
+        Assert.Equal("/v71/payments/a%2Fb%3Fc/refunds", Assert.Single(_handler.Requests).Path);
     }
 
-    /// <summary>A refusal becomes an exception that carries the status and the error code and nothing from the body, the key included.</summary>
+    /// <summary>
+    /// A refusal becomes an exception that carries the status and the error code and nothing from the body.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetPaymentLinkAsync_ARefusalRevealsOnlyTheStatusAndTheCode()
+    public async Task GetPaymentLinkAsync_ARefusal_RevealsOnlyTheStatusAndTheCode()
     {
-        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.UnprocessableEntity, AdyenSamples.Error("905"));
+        _handler.Reply(
+            HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.UnprocessableEntity, AdyenSamples.Error("905"));
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.HttpStatus, error.Kind);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, error.HttpStatus);
+        Assert.Equal("905", error.ErrorCode);
+        Assert.Equal("Adyen GetPaymentLink failed: HttpStatus, HTTP 422, error code 905.", error.Message);
+        Assert.All(
+            _logger.Entries,
+            entry => Assert.DoesNotContain(GatewayHarness.TestApiKey, entry.Message, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A 422 on the link read is raised as a failure with its status, never read as a state.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_AnUnprocessableAnswer_IsRaisedWithItsStatus()
+    {
+        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.UnprocessableEntity, "{}");
 
         var error = await Assert.ThrowsAsync<AdyenApiException>(
             () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, error.HttpStatus);
-        Assert.Equal("905", error.ErrorCode);
-        Assert.Contains("422", error.Message, StringComparison.Ordinal);
-        Assert.Contains("905", error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain(GatewayHarness.TestApiKey, error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("echo", error.Message, StringComparison.Ordinal);
-        Assert.All(_logger.Entries, entry => Assert.DoesNotContain(GatewayHarness.TestApiKey, entry.Message, StringComparison.Ordinal));
+        Assert.Equal(AdyenFailureKind.HttpStatus, error.Kind);
     }
 
-    /// <summary>An error page that is not JSON still gives an exception with the status.</summary>
+    /// <summary>
+    /// An error page that is not JSON still gives an exception with the status.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetPaymentLinkAsync_AnErrorPageThatIsNotJsonStillGivesTheStatus()
+    public async Task GetPaymentLinkAsync_AnErrorPageThatIsNotJson_StillGivesTheStatus()
     {
-        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.BadGateway, "<html>bad gateway</html>");
+        _handler.Reply(
+            HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.BadGateway, "<html>bad gateway</html>");
 
         var error = await Assert.ThrowsAsync<AdyenApiException>(
             () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
@@ -224,46 +326,148 @@ public sealed class AdyenApiClientTests
         Assert.Null(error.ErrorCode);
     }
 
-    /// <summary>A success answer that is not the JSON the call promises is a failure with no status, never a guess.</summary>
+    /// <summary>
+    /// A success answer that is not the JSON the call promises is an unreadable answer without a status.
+    /// </summary>
     /// <param name="body">The body.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Theory]
     [InlineData("not json")]
     [InlineData("null")]
     [InlineData("[]")]
-    public async Task GetPaymentLinkAsync_AnUnreadableAnswerIsAFailureWithoutAStatus(string body)
+    public async Task GetPaymentLinkAsync_AnUnreadableAnswer_IsAnUnreadableAnswerWithoutAStatus(string body)
     {
         _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, body);
 
         var error = await Assert.ThrowsAsync<AdyenApiException>(
             () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
 
+        Assert.Equal(AdyenFailureKind.UnreadableAnswer, error.Kind);
         Assert.Null(error.HttpStatus);
         Assert.DoesNotContain("not json", error.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>A timeout and a broken connection are failures without a status, and the caller's own cancellation stays a cancellation.</summary>
+    /// <summary>
+    /// An answer larger than the limit is never read whole, and a failure answer larger than it is refused too.
+    /// </summary>
+    /// <param name="status">The HTTP status of the oversized answer.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task GetPaymentLinkAsync_AnAnswerOverTheLimit_IsAnUnreadableAnswer(HttpStatusCode status)
+    {
+        var body = "{\"padding\":\"" + new string('x', AdyenApiClient.MaxResponseBytes) + "\"}";
+        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, status, body);
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.UnreadableAnswer, error.Kind);
+        Assert.Equal(status, error.HttpStatus);
+    }
+
+    /// <summary>
+    /// An answer that is exactly as large as the limit is still read.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetPaymentLinkAsync_ATimeoutAndABrokenConnectionAreFailuresWithoutAStatus()
+    public async Task GetPaymentLinkAsync_AnAnswerAtTheLimit_IsRead()
+    {
+        var link = AdyenSamples.Link();
+        var filler = new string('x', AdyenApiClient.MaxResponseBytes - link.Length - 13);
+        var padded = link[..^1] + ",\"padding\":\"" + filler + "\"}";
+        Assert.Equal(AdyenApiClient.MaxResponseBytes, padded.Length);
+        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, padded);
+
+        var read = await TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None);
+
+        Assert.Equal(AdyenSamples.LinkId, read.Id);
+    }
+
+    /// <summary>
+    /// An answer that says it came from another host, as after a redirect, is never read or believed.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_AnAnswerFromAnotherHost_IsRefused()
+    {
+        _handler.ReplyFrom(
+            HttpMethod.Get,
+            AdyenSamples.TestLinkPath,
+            AdyenSamples.Link(),
+            new Uri("https://evil.example/v71/paymentLinks/" + AdyenSamples.LinkId));
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.RedirectedAway, error.Kind);
+        Assert.DoesNotContain(GatewayHarness.TestApiKey, error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An answer that says it came from the same host over plain http is refused as well.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_AnAnswerOverPlainHttp_IsRefused()
+    {
+        _handler.ReplyFrom(
+            HttpMethod.Get,
+            AdyenSamples.TestLinkPath,
+            AdyenSamples.Link(),
+            new Uri("http://checkout-test.adyen.com/v71/paymentLinks/" + AdyenSamples.LinkId));
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.RedirectedAway, error.Kind);
+    }
+
+    /// <summary>
+    /// A timeout is a timeout failure without a status.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_ATimeout_IsATimeoutWithoutAStatus()
     {
         _handler.Fail(HttpMethod.Get, AdyenSamples.TestLinkPath, new TaskCanceledException("timed out"));
-        var timeout = await Assert.ThrowsAsync<AdyenApiException>(
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
             () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
-        Assert.Null(timeout.HttpStatus);
 
-        var broken = new FakeHttpMessageHandler();
-        broken.Fail(HttpMethod.Get, AdyenSamples.TestLinkPath, new HttpRequestException("connection reset"));
-        var client = new AdyenApiClient(
-            new HttpClient(broken),
-            new AdyenClientOptions(AdyenMode.Test, GatewayHarness.TestApiKey, GatewayHarness.TestMerchantAccount, null),
-            _logger);
-        var reset = await Assert.ThrowsAsync<AdyenApiException>(() => client.GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
-        Assert.Null(reset.HttpStatus);
+        Assert.Equal(AdyenFailureKind.Timeout, error.Kind);
+        Assert.Null(error.HttpStatus);
+    }
 
+    /// <summary>
+    /// A broken connection is a connection failure without a status.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_ABrokenConnection_IsAConnectionFailureWithoutAStatus()
+    {
+        _handler.Fail(HttpMethod.Get, AdyenSamples.TestLinkPath, new HttpRequestException("connection reset"));
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.ConnectionFailed, error.Kind);
+        Assert.Null(error.HttpStatus);
+    }
+
+    /// <summary>
+    /// A cancellation the caller asked for stays a cancellation and is not turned into a failure of Adyen.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_TheCallerCancels_StaysACancellation()
+    {
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
-        _handler.Fail(HttpMethod.Get, AdyenSamples.TestLinkPath, new TaskCanceledException("cancelled", null, cancelled.Token));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, cancelled.Token));
+        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, AdyenSamples.Link());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, cancelled.Token));
     }
 }

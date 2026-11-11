@@ -1,14 +1,16 @@
 namespace Innovayse.Hostpanel.Plugins.Adyen.Domain;
 
 /// <summary>
-/// The currencies this plugin charges in. Adyen takes an amount as a whole number of the currency's minor units and the host
-/// does the same, so no scaling happens anywhere and an amount can neither be rounded nor overflow. That only holds where
-/// Adyen and the host count the same minor units, which is why the list holds the currencies whose Adyen minor unit is the
-/// ISO 4217 one and leaves out those Adyen counts differently.
+/// The currencies this plugin charges in. Adyen takes an amount as a whole number of the currency's minor units and the
+/// host does the same, so no scaling happens anywhere and an amount can neither be rounded nor overflow. That only
+/// holds where Adyen and the host count the same minor units, which is why the list holds the currencies whose Adyen
+/// minor unit is the ISO 4217 one and leaves out those Adyen counts differently.
 /// </summary>
 internal static class AdyenCurrencies
 {
-    /// <summary>The currencies the plugin offers, with their ISO 4217 numeric codes.</summary>
+    /// <summary>
+    /// The currencies the plugin offers, with their ISO 4217 numeric codes.
+    /// </summary>
     private static readonly AdyenCurrency[] Supported =
     [
         new("AUD", "036"),
@@ -37,7 +39,9 @@ internal static class AdyenCurrencies
         new("ZAR", "710"),
     ];
 
-    /// <summary>Finds a currency by its alphabetic code.</summary>
+    /// <summary>
+    /// Finds a currency by its alphabetic code.
+    /// </summary>
     /// <param name="alpha">The code, in any case; may be <see langword="null"/>.</param>
     /// <returns>The currency, or <see langword="null"/> when this plugin does not charge in it.</returns>
     public static AdyenCurrency? FromAlpha(string? alpha)

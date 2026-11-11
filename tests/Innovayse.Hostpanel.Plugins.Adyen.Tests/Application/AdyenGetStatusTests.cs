@@ -1,36 +1,61 @@
 using System.Net;
 using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Payment;
+using Innovayse.Hostpanel.Plugins.Adyen.Domain.Enums;
+using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Configuration;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Exceptions;
 using Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
 using Microsoft.Extensions.Logging;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Application;
 
-/// <summary>Reading the state of a payment: what counts as paid, declined or still open, and what is only ever pending.</summary>
+/// <summary>
+/// Reading the state of a payment: what counts as paid, declined or still open, and what is only ever pending.
+/// </summary>
 public sealed class AdyenGetStatusTests
 {
-    /// <summary>Builds a harness whose fake Adyen answers the sample link with the given JSON.</summary>
+    /// <summary>
+    /// The warning written when a final answer does not check out, for the sample link.
+    /// </summary>
+    private const string UnusableWarning =
+        "Adyen payment link PL1A2B3C4D5E6F7A8B reports a final state but its id, currency or amount does not check "
+        + "out, so it is reported as pending";
+
+    /// <summary>
+    /// Builds a harness whose fake Adyen answers the sample link with the given JSON.
+    /// </summary>
     /// <param name="answer">The JSON the read answers.</param>
-    /// <param name="overrides">Settings to replace.</param>
     /// <returns>The harness.</returns>
-    private static GatewayHarness HarnessAnswering(string answer, IReadOnlyDictionary<string, string?>? overrides = null)
+    private static GatewayHarness HarnessAnswering(string answer)
     {
-        var harness = new GatewayHarness(overrides);
+        var harness = new GatewayHarness();
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, answer);
         return harness;
     }
 
-    /// <summary>A completed or paid link is paid, with the link id, the amount and the numeric currency the host compares with the invoice.</summary>
+    /// <summary>
+    /// Reads the status of the sample link.
+    /// </summary>
+    /// <param name="harness">The harness.</param>
+    /// <returns>The status.</returns>
+    private static Task<GatewayPaymentStatus> ReadAsync(GatewayHarness harness)
+    {
+        return harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// A completed or paid link is paid, with the link id, the amount and the numeric currency.
+    /// </summary>
     /// <param name="status">The Adyen status word.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Theory]
     [InlineData("completed")]
     [InlineData("paid")]
-    public async Task GetStatusAsync_ReportsACompletedLinkAsPaid(string status)
+    public async Task GetStatusAsync_ACompletedLink_IsPaidWithTheAmountAndTheCurrency(string status)
     {
         var harness = HarnessAnswering(AdyenSamples.Link(status));
 
-        var result = await harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+        var result = await ReadAsync(harness);
 
         Assert.Equal(GatewayPaymentState.Paid, result.State);
         Assert.Equal(AdyenSamples.LinkId, result.TransactionId);
@@ -40,33 +65,40 @@ public sealed class AdyenGetStatusTests
         Assert.Empty(harness.Logger.Entries);
     }
 
-    /// <summary>A zero decimal currency is reported to the minor unit without any scaling.</summary>
+    /// <summary>
+    /// A zero decimal currency is reported to the minor unit without any scaling.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_ReportsAZeroDecimalAmountAsIs()
+    public async Task GetStatusAsync_AZeroDecimalCurrency_IsReportedAsIs()
     {
         var harness = HarnessAnswering(AdyenSamples.Link(amountJson: "1500", currency: "JPY"));
 
-        var result = await harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+        var result = await ReadAsync(harness);
 
         Assert.Equal(1500, result.AmountMinor);
         Assert.Equal("392", result.Currency);
     }
 
-    /// <summary>The largest amount a long holds is reported exactly.</summary>
+    /// <summary>
+    /// The largest amount a long holds is reported exactly.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_ReportsTheLargestAmountExactly()
+    public async Task GetStatusAsync_TheLargestAmount_IsReportedExactly()
     {
         var harness = HarnessAnswering(AdyenSamples.Link(amountJson: "9223372036854775807"));
 
-        var result = await harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+        var result = await ReadAsync(harness);
 
         Assert.Equal(GatewayPaymentState.Paid, result.State);
         Assert.Equal(long.MaxValue, result.AmountMinor);
     }
 
-    /// <summary>A link still open, being paid, or in a state nobody knows is pending, and a status word that is not a plain word is never paid.</summary>
+    /// <summary>
+    /// A link still open, being paid, or in a state nobody knows is pending, and a status word that is not exactly a
+    /// documented one is never paid.
+    /// </summary>
     /// <param name="status">The Adyen status word.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Theory]
@@ -74,33 +106,57 @@ public sealed class AdyenGetStatusTests
     [InlineData("paymentPending")]
     [InlineData("something_new")]
     [InlineData("active,completed")]
+    [InlineData("COMPLETED")]
     [InlineData("5")]
     [InlineData("")]
-    public async Task GetStatusAsync_ReportsAnOpenLinkAsPending(string status)
+    public async Task GetStatusAsync_AnOpenOrUnknownStatus_IsPending(string status)
     {
         var harness = HarnessAnswering(AdyenSamples.Link(status));
 
-        var result = await harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+        var result = await ReadAsync(harness);
 
         Assert.Equal(GatewayPaymentState.Pending, result.State);
         Assert.Null(result.TransactionId);
         Assert.Null(result.AmountMinor);
     }
 
-    /// <summary>An expired link is declined.</summary>
+    /// <summary>
+    /// An expired link that is the one asked for is declined.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_ReportsAnExpiredLinkAsDeclined()
+    public async Task GetStatusAsync_AnExpiredLink_IsDeclined()
     {
         var harness = HarnessAnswering(AdyenSamples.Link("expired"));
 
-        var result = await harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+        var result = await ReadAsync(harness);
 
         Assert.Equal(GatewayPaymentState.Declined, result.State);
         Assert.Null(result.TransactionId);
+        Assert.Empty(harness.Logger.Entries);
     }
 
-    /// <summary>A completed answer that is not the link that was asked for, has no known currency or has no positive whole amount is pending, with a warning, and credits nothing.</summary>
+    /// <summary>
+    /// An expired answer for another link is not believed: it is pending, with a warning, and declines nothing.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetStatusAsync_AnExpiredAnswerForAnotherLink_IsPendingWithAWarning()
+    {
+        var harness = HarnessAnswering(AdyenSamples.Link("expired", id: "PLOTHER"));
+
+        var result = await ReadAsync(harness);
+
+        Assert.Equal(GatewayPaymentState.Pending, result.State);
+        var entry = Assert.Single(harness.Logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal(UnusableWarning, entry.Message);
+    }
+
+    /// <summary>
+    /// A completed answer that is not the link that was asked for, has no known currency or has no positive whole
+    /// amount is pending, with a warning, and credits nothing.
+    /// </summary>
     /// <param name="id">The link id in the answer.</param>
     /// <param name="currency">The currency in the answer.</param>
     /// <param name="amountJson">The JSON text of the amount value.</param>
@@ -115,98 +171,140 @@ public sealed class AdyenGetStatusTests
     [InlineData(AdyenSamples.LinkId, "EUR", "\"1050\"")]
     [InlineData(AdyenSamples.LinkId, "EUR", "9223372036854775808")]
     [InlineData(AdyenSamples.LinkId, "EUR", "null")]
-    public async Task GetStatusAsync_KeepsACompletedAnswerThatDoesNotCheckOutPending(string id, string currency, string amountJson)
+    public async Task GetStatusAsync_ACompletedAnswerThatDoesNotCheckOut_IsPendingWithAWarning(
+        string id, string currency, string amountJson)
     {
         var harness = HarnessAnswering(AdyenSamples.Link(id: id, currency: currency, amountJson: amountJson));
 
-        var result = await harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+        var result = await ReadAsync(harness);
 
         Assert.Equal(GatewayPaymentState.Pending, result.State);
         Assert.Null(result.TransactionId);
         Assert.Null(result.AmountMinor);
         Assert.Null(result.Currency);
-        var warning = Assert.Single(harness.Logger.Entries);
-        Assert.Equal(LogLevel.Warning, warning.Level);
-        Assert.Contains(AdyenSamples.LinkId, warning.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain(GatewayHarness.TestApiKey, warning.Message, StringComparison.Ordinal);
+        var entry = Assert.Single(harness.Logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal(UnusableWarning, entry.Message);
     }
 
-    /// <summary>A completed answer with no amount at all is pending, with a warning.</summary>
+    /// <summary>
+    /// A completed answer with no amount at all is pending, with the same warning.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_KeepsACompletedAnswerWithoutAnAmountPending()
+    public async Task GetStatusAsync_ACompletedAnswerWithoutAnAmount_IsPendingWithAWarning()
     {
         var harness = HarnessAnswering("{\"id\":\"" + AdyenSamples.LinkId + "\",\"status\":\"completed\"}");
 
-        var result = await harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+        var result = await ReadAsync(harness);
 
         Assert.Equal(GatewayPaymentState.Pending, result.State);
-        Assert.Equal(LogLevel.Warning, Assert.Single(harness.Logger.Entries).Level);
+        var entry = Assert.Single(harness.Logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal(UnusableWarning, entry.Message);
     }
 
-    /// <summary>A link Adyen does not know is declined, like a payment that never completed, when the other environment does not know it either or is not set up.</summary>
+    /// <summary>
+    /// A link Adyen does not know is declined, like a payment that never completed, when no other mode is set up.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_ReportsAnUnknownLinkAsDeclined()
+    public async Task GetStatusAsync_AnUnknownLink_IsDeclined()
     {
         var harness = new GatewayHarness();
-        harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.NotFound, AdyenSamples.Error("905"));
+        harness.Handler.Reply(
+            HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.NotFound, AdyenSamples.Error("905"));
 
-        var result = await harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+        var result = await ReadAsync(harness);
 
         Assert.Equal(GatewayPaymentState.Declined, result.State);
         Assert.Equal("905", result.RawStatus);
         Assert.Single(harness.Handler.Requests);
     }
 
-    /// <summary>A link unknown to the environment of the mode but known to the other is a setup mistake that is raised, not a payment that never completed.</summary>
+    /// <summary>
+    /// A link unknown to the environment of the mode but known to the other is a setup mistake that is raised, not a
+    /// payment that never completed.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_RaisesALinkThatExistsInTheOtherMode()
+    public async Task GetStatusAsync_AUnknownLinkThatTheOtherModeKnows_IsRaised()
     {
         var harness = new GatewayHarness(GatewayHarness.LiveWith());
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.NotFound, AdyenSamples.Error());
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.LiveLinkPath, HttpStatusCode.OK, AdyenSamples.Link());
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<AdyenRefusalException>(() => ReadAsync(harness));
 
+        Assert.Equal(AdyenFailureKind.OtherModeHasPayment, error.Kind);
         Assert.Contains("live mode", error.Message, StringComparison.Ordinal);
         Assert.Contains("test mode", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(GatewayHarness.LiveApiKey, error.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>A link unknown to both environments is declined.</summary>
+    /// <summary>
+    /// A link unknown to both environments is declined.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_DeclinesALinkBothEnvironmentsDoNotKnow()
+    public async Task GetStatusAsync_ALinkNeitherModeKnows_IsDeclined()
     {
         var harness = new GatewayHarness(GatewayHarness.LiveWith());
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.NotFound, AdyenSamples.Error());
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.LiveLinkPath, HttpStatusCode.NotFound, AdyenSamples.Error());
 
-        var result = await harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None);
+        var result = await ReadAsync(harness);
 
         Assert.Equal(GatewayPaymentState.Declined, result.State);
         Assert.Equal(2, harness.Handler.Requests.Count);
     }
 
-    /// <summary>When the look in the other environment is refused for another reason, the question was not answered and it is raised.</summary>
+    /// <summary>
+    /// When the other mode is not completely set up there is nothing to look in, so an unknown link is declined and not
+    /// turned into an error by a setting that is missing in the other mode.
+    /// </summary>
+    /// <param name="brokenSetting">The setting of the other mode that is missing or unusable.</param>
+    /// <param name="value">Its value; <see langword="null"/> for none.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData(AdyenConfigKeys.LiveMerchantAccount, null)]
+    [InlineData(AdyenConfigKeys.LiveUrlPrefix, null)]
+    [InlineData(AdyenConfigKeys.LiveUrlPrefix, "evil.example")]
+    [InlineData(AdyenConfigKeys.LiveApiKey, "a key with spaces")]
+    public async Task GetStatusAsync_AnUnknownLinkWhenTheOtherModeIsNotSetUp_IsDeclined(
+        string brokenSetting, string? value)
+    {
+        var harness = new GatewayHarness(GatewayHarness.LiveWith((brokenSetting, value)));
+        harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.NotFound, AdyenSamples.Error());
+
+        var result = await ReadAsync(harness);
+
+        Assert.Equal(GatewayPaymentState.Declined, result.State);
+        Assert.Single(harness.Handler.Requests);
+    }
+
+    /// <summary>
+    /// When the look in the other environment is refused for another reason, the question was not answered and it is
+    /// raised.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_RaisesAnOtherModeLookThatWasRefused()
+    public async Task GetStatusAsync_TheOtherModeLookIsRefused_IsRaised()
     {
         var harness = new GatewayHarness(GatewayHarness.LiveWith());
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.NotFound, AdyenSamples.Error());
-        harness.Handler.Reply(HttpMethod.Get, AdyenSamples.LiveLinkPath, HttpStatusCode.Unauthorized, AdyenSamples.Error());
+        harness.Handler.Reply(
+            HttpMethod.Get, AdyenSamples.LiveLinkPath, HttpStatusCode.Unauthorized, AdyenSamples.Error());
 
-        var error = await Assert.ThrowsAsync<AdyenApiException>(
-            () => harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<AdyenApiException>(() => ReadAsync(harness));
 
         Assert.Equal(HttpStatusCode.Unauthorized, error.HttpStatus);
     }
 
-    /// <summary>Every refusal other than a missing link, and an outage, is raised and never read as a state, so the host asks again.</summary>
+    /// <summary>
+    /// Every refusal other than a missing link, and an outage, is raised and never read as a state, so the host asks
+    /// again.
+    /// </summary>
     /// <param name="status">The HTTP status.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Theory]
@@ -216,38 +314,58 @@ public sealed class AdyenGetStatusTests
     [InlineData(HttpStatusCode.TooManyRequests)]
     [InlineData(HttpStatusCode.InternalServerError)]
     [InlineData(HttpStatusCode.ServiceUnavailable)]
-    public async Task GetStatusAsync_RaisesEveryOtherFailure(HttpStatusCode status)
+    public async Task GetStatusAsync_AnyOtherFailureStatus_IsRaised(HttpStatusCode status)
     {
         var harness = new GatewayHarness();
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, status, AdyenSamples.Error());
 
-        var error = await Assert.ThrowsAsync<AdyenApiException>(
-            () => harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<AdyenApiException>(() => ReadAsync(harness));
 
         Assert.Equal(status, error.HttpStatus);
+        Assert.Equal(AdyenFailureKind.HttpStatus, error.Kind);
     }
 
-    /// <summary>A timeout is raised, never read as a state.</summary>
+    /// <summary>
+    /// A 422 on the link read is raised with its status, so an unknown link that Adyen answers so is never a state.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_RaisesATimeout()
+    public async Task GetStatusAsync_AnUnprocessableAnswer_IsRaisedAndNeverDeclined()
+    {
+        var harness = new GatewayHarness();
+        harness.Handler.Reply(
+            HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.UnprocessableEntity, AdyenSamples.Error("905"));
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(() => ReadAsync(harness));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, error.HttpStatus);
+        Assert.Equal("905", error.ErrorCode);
+    }
+
+    /// <summary>
+    /// A timeout is raised, never read as a state.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetStatusAsync_ATimeout_IsRaised()
     {
         var harness = new GatewayHarness();
         harness.Handler.Fail(HttpMethod.Get, AdyenSamples.TestLinkPath, new TaskCanceledException("timed out"));
 
-        var error = await Assert.ThrowsAsync<AdyenApiException>(
-            () => harness.Gateway.GetStatusAsync(AdyenSamples.LinkId, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<AdyenApiException>(() => ReadAsync(harness));
 
-        Assert.Null(error.HttpStatus);
+        Assert.Equal(AdyenFailureKind.Timeout, error.Kind);
     }
 
-    /// <summary>A blank link id is refused before any call.</summary>
+    /// <summary>
+    /// A blank link id is refused before any call.
+    /// </summary>
     /// <param name="id">The id.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Theory]
     [InlineData("")]
     [InlineData("  ")]
-    public async Task GetStatusAsync_RefusesABlankId(string id)
+    public async Task GetStatusAsync_ABlankId_IsRefusedBeforeAnyCall(string id)
     {
         var harness = new GatewayHarness();
 

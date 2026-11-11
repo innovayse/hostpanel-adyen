@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
+using Innovayse.Hostpanel.Plugins.Adyen.Application;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Configuration;
 using Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
@@ -9,13 +10,33 @@ using Microsoft.Extensions.Logging;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Application;
 
-/// <summary>The webhook: it changes one thing, the recorded payment reference, and only for a delivery that passes verification.</summary>
+/// <summary>
+/// The webhook: it changes one thing, the recorded payment reference, only for a delivery that passes verification and
+/// only for a payment the plugin created, and what it records is bounded.
+/// </summary>
 public sealed class AdyenWebhookTests
 {
-    /// <summary>The store key the sample payment's reference is recorded under.</summary>
+    /// <summary>
+    /// The warning written when a delivery is refused in test mode.
+    /// </summary>
+    private const string RefusedWarning =
+        "An Adyen webhook was refused: it is unreadable, holds no item or too many, or an item is not of the Test mode "
+        + "and merchant account or has no valid signature";
+
+    /// <summary>
+    /// The warning written when a second payment reference is named for a payment.
+    /// </summary>
+    private const string ConflictWarning =
+        "An Adyen authorisation named a second payment reference for a payment that already has one, so it was ignored";
+
+    /// <summary>
+    /// The store key the sample payment's reference is recorded under.
+    /// </summary>
     private static readonly string SampleKey = AdyenPaymentReferences.KeyFor(AdyenSamples.Reference);
 
-    /// <summary>Reads the text of a raw reply.</summary>
+    /// <summary>
+    /// Reads the text of a raw reply.
+    /// </summary>
     /// <param name="reply">The reply.</param>
     /// <returns>The body as text.</returns>
     private static string TextOf(PluginReply reply)
@@ -23,7 +44,9 @@ public sealed class AdyenWebhookTests
         return Encoding.UTF8.GetString(reply.RawBody.Span);
     }
 
-    /// <summary>Delivers a body to the gateway as the host would.</summary>
+    /// <summary>
+    /// Delivers a body to the gateway as the host would.
+    /// </summary>
     /// <param name="harness">The harness.</param>
     /// <param name="body">The request body.</param>
     /// <returns>The reply.</returns>
@@ -32,10 +55,29 @@ public sealed class AdyenWebhookTests
         return harness.Gateway.HandleAsync(AdyenSamples.Delivery(body), CancellationToken.None);
     }
 
-    /// <summary>A correctly signed successful authorisation is acknowledged with the text Adyen waits for, and its payment reference is recorded under the merchant reference.</summary>
+    /// <summary>
+    /// Builds a signed authorisation item of a payment of the plugin.
+    /// </summary>
+    /// <param name="number">The number of the payment.</param>
+    /// <returns>The item entry.</returns>
+    private static string OwnItem(int number)
+    {
+        return AdyenSamples.Item(
+            GatewayHarness.TestHmacKey,
+            "AUTHORISATION",
+            "true",
+            GatewayHarness.TestMerchantAccount,
+            AdyenPaymentReferences.ForOrder("INV-" + number),
+            "psp-" + number);
+    }
+
+    /// <summary>
+    /// A signed successful authorisation is acknowledged with the text Adyen waits for, and its payment reference is
+    /// recorded.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_RecordsThePaymentReferenceOfASignedAuthorisation()
+    public async Task HandleAsync_ASignedAuthorisationOfAPaymentOfThePlugin_RecordsItsPaymentReference()
     {
         var harness = new GatewayHarness();
 
@@ -45,44 +87,79 @@ public sealed class AdyenWebhookTests
         Assert.Equal((int)HttpStatusCode.OK, reply.Status);
         Assert.Equal("[accepted]", TextOf(reply));
         Assert.Equal(AdyenSamples.PspReference, harness.Store.Values[SampleKey]);
-        Assert.Single(harness.Store.Values);
     }
 
-    /// <summary>The same delivery again is acknowledged and writes nothing.</summary>
+    /// <summary>
+    /// A payment the plugin did not create is acknowledged and not recorded, so the other payments of the merchant
+    /// account never use up the store.
+    /// </summary>
+    /// <param name="reference">The merchant reference of the payment.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("INV-2026-0001")]
+    [InlineData("hostpanel-")]
+    [InlineData("Hostpanel-INV-1")]
+    [InlineData("shop-hostpanel-INV-1")]
+    public async Task HandleAsync_AnAuthorisationOfAPaymentThePluginDidNotCreate_IsAcknowledgedAndNotRecorded(
+        string reference)
+    {
+        var harness = new GatewayHarness();
+
+        var reply = await DeliverAsync(harness, AdyenSamples.Notification(reference: reference));
+
+        Assert.Equal((int)HttpStatusCode.OK, reply.Status);
+        Assert.Equal("[accepted]", TextOf(reply));
+        Assert.Empty(harness.Store.Values);
+        Assert.Equal(0, harness.Store.Writes);
+    }
+
+    /// <summary>
+    /// The same delivery again is acknowledged and writes nothing.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_ARedeliveryWritesNothing()
+    public async Task HandleAsync_ARedelivery_WritesNothing()
     {
         var harness = new GatewayHarness();
 
         await DeliverAsync(harness, AdyenSamples.Notification());
+        var writes = harness.Store.Writes;
         var again = await DeliverAsync(harness, AdyenSamples.Notification());
 
         Assert.Equal((int)HttpStatusCode.OK, again.Status);
-        Assert.Equal(1, harness.Store.Writes);
+        Assert.Equal(writes, harness.Store.Writes);
         Assert.Empty(harness.Logger.Entries);
     }
 
-    /// <summary>A second authorisation naming another payment reference for the same merchant reference never replaces the first, so a refund cannot be redirected, and a warning is written.</summary>
+    /// <summary>
+    /// A second authorisation naming another payment reference for the same merchant reference never replaces the
+    /// first, so a refund cannot be redirected, and a warning is written.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_KeepsTheFirstPaymentReference()
+    public async Task HandleAsync_ASecondPaymentReferenceForTheSamePayment_KeepsTheFirstAndWarns()
     {
         var harness = new GatewayHarness();
 
         await DeliverAsync(harness, AdyenSamples.Notification());
+        var writes = harness.Store.Writes;
         var second = await DeliverAsync(harness, AdyenSamples.Notification(psp: "8816000000009999"));
 
         Assert.Equal((int)HttpStatusCode.OK, second.Status);
         Assert.Equal(AdyenSamples.PspReference, harness.Store.Values[SampleKey]);
-        Assert.Equal(1, harness.Store.Writes);
-        Assert.Equal(LogLevel.Warning, Assert.Single(harness.Logger.Entries).Level);
+        Assert.Equal(writes, harness.Store.Writes);
+        var entry = Assert.Single(harness.Logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal(ConflictWarning, entry.Message);
     }
 
-    /// <summary>A delivery signed with the wrong key, with a signature of another item, or with no signature is refused and writes nothing.</summary>
+    /// <summary>
+    /// A delivery signed with the wrong key, with a signature of another item, or with no signature is refused and
+    /// writes nothing.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_RefusesADeliveryWithoutAValidSignature()
+    public async Task HandleAsync_ADeliveryWithoutAValidSignature_IsRefusedAndWritesNothing()
     {
         var harness = new GatewayHarness();
         var otherItem = AdyenSamples.Sign(
@@ -90,13 +167,15 @@ public sealed class AdyenWebhookTests
             AdyenSamples.PspReference,
             string.Empty,
             GatewayHarness.TestMerchantAccount,
-            "INV-OTHER",
+            "hostpanel-INV-OTHER",
             "1050",
             "EUR",
             "AUTHORISATION",
             "true");
-        var unsigned = "{\"live\":\"false\",\"notificationItems\":[{\"NotificationRequestItem\":{\"eventCode\":\"AUTHORISATION\",\"success\":\"true\","
-            + "\"merchantAccountCode\":\"" + GatewayHarness.TestMerchantAccount + "\",\"merchantReference\":\"" + AdyenSamples.Reference + "\","
+        var unsigned = "{\"live\":\"false\",\"notificationItems\":[{\"NotificationRequestItem\":"
+            + "{\"eventCode\":\"AUTHORISATION\",\"success\":\"true\","
+            + "\"merchantAccountCode\":\"" + GatewayHarness.TestMerchantAccount + "\","
+            + "\"merchantReference\":\"" + AdyenSamples.Reference + "\","
             + "\"pspReference\":\"" + AdyenSamples.PspReference + "\"}}]}";
 
         foreach (var body in new[]
@@ -115,12 +194,16 @@ public sealed class AdyenWebhookTests
 
         Assert.Empty(harness.Store.Values);
         Assert.Equal(0, harness.Store.Writes);
+        Assert.All(harness.Logger.Entries, entry => Assert.Equal(RefusedWarning, entry.Message));
     }
 
-    /// <summary>A delivery for another merchant account, or one flagged live while the plugin is in test mode, is refused even when it is signed with the right key.</summary>
+    /// <summary>
+    /// A delivery for another merchant account, or one flagged live while the plugin is in test mode, is refused even
+    /// when it is signed with the right key.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_RefusesADeliveryOfAnotherAccountOrMode()
+    public async Task HandleAsync_ADeliveryOfAnotherAccountOrMode_IsRefused()
     {
         var harness = new GatewayHarness();
 
@@ -132,24 +215,29 @@ public sealed class AdyenWebhookTests
         Assert.Empty(harness.Store.Values);
     }
 
-    /// <summary>In live mode the live key, account and flag are the ones that count, and a test delivery is refused.</summary>
+    /// <summary>
+    /// In live mode the live key, account and flag are the ones that count, and a test delivery is refused.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_InLiveModeAcceptsOnlyALiveDelivery()
+    public async Task HandleAsync_LiveMode_AcceptsOnlyALiveDelivery()
     {
         var harness = new GatewayHarness(GatewayHarness.LiveWith((AdyenConfigKeys.Mode, "live")));
 
         var test = await DeliverAsync(harness, AdyenSamples.Notification());
         var live = await DeliverAsync(
             harness,
-            AdyenSamples.Notification(hmacKey: GatewayHarness.LiveHmacKey, live: "true", account: GatewayHarness.LiveMerchantAccount));
+            AdyenSamples.Notification(
+                hmacKey: GatewayHarness.LiveHmacKey, live: "true", account: GatewayHarness.LiveMerchantAccount));
 
         Assert.Equal((int)HttpStatusCode.BadRequest, test.Status);
         Assert.Equal((int)HttpStatusCode.OK, live.Status);
         Assert.Equal(AdyenSamples.PspReference, harness.Store.Values[SampleKey]);
     }
 
-    /// <summary>A plugin with no merchant account or no usable HMAC key refuses every delivery, since it can verify none.</summary>
+    /// <summary>
+    /// A plugin with no merchant account or no usable HMAC key refuses every delivery, since it can verify none.
+    /// </summary>
     /// <param name="setting">The setting that is missing or unusable.</param>
     /// <param name="value">Its value; <see langword="null"/> for none.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
@@ -158,7 +246,7 @@ public sealed class AdyenWebhookTests
     [InlineData(AdyenConfigKeys.TestHmacKey, "not-hex")]
     [InlineData(AdyenConfigKeys.TestHmacKey, "abc")]
     [InlineData(AdyenConfigKeys.TestMerchantAccount, null)]
-    public async Task HandleAsync_RefusesEveryDeliveryWithoutAUsableKeyAndAccount(string setting, string? value)
+    public async Task HandleAsync_NoUsableKeyAndAccount_RefusesEveryDelivery(string setting, string? value)
     {
         var harness = new GatewayHarness(new Dictionary<string, string?> { [setting] = value });
 
@@ -167,10 +255,17 @@ public sealed class AdyenWebhookTests
         Assert.Equal((int)HttpStatusCode.BadRequest, reply.Status);
         Assert.Equal("Webhook is not configured", TextOf(reply));
         Assert.Empty(harness.Store.Values);
-        Assert.DoesNotContain(harness.Logger.Entries, entry => entry.Message.Contains(GatewayHarness.TestHmacKey, StringComparison.OrdinalIgnoreCase));
+        var entry = Assert.Single(harness.Logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal(
+            "An Adyen webhook arrived but the Test mode has no usable merchant account and HMAC key, "
+            + "so it cannot be verified",
+            entry.Message);
     }
 
-    /// <summary>An event that is not a successful authorisation is acknowledged, so Adyen stops sending it, and writes nothing.</summary>
+    /// <summary>
+    /// An event that is not a successful authorisation is acknowledged, so Adyen stops sending it, and writes nothing.
+    /// </summary>
     /// <param name="eventCode">The event code.</param>
     /// <param name="success">The success text.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
@@ -178,7 +273,8 @@ public sealed class AdyenWebhookTests
     [InlineData("REFUND", "true")]
     [InlineData("CAPTURE", "true")]
     [InlineData("AUTHORISATION", "false")]
-    public async Task HandleAsync_AcknowledgesAnEventItDoesNotActOn(string eventCode, string success)
+    public async Task HandleAsync_AnEventThatIsNotASuccessfulAuthorisation_IsAcknowledgedAndWritesNothing(
+        string eventCode, string success)
     {
         var harness = new GatewayHarness();
 
@@ -189,7 +285,9 @@ public sealed class AdyenWebhookTests
         Assert.Empty(harness.Store.Values);
     }
 
-    /// <summary>A body that cannot be read, or holds no items, is refused.</summary>
+    /// <summary>
+    /// A body that cannot be read, or holds no items, is refused.
+    /// </summary>
     /// <param name="body">The body.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Theory]
@@ -197,7 +295,7 @@ public sealed class AdyenWebhookTests
     [InlineData("not json")]
     [InlineData("{}")]
     [InlineData("{\"live\":\"false\",\"notificationItems\":[]}")]
-    public async Task HandleAsync_RefusesABodyItCannotUse(string body)
+    public async Task HandleAsync_ABodyItCannotUse_IsRefused(string body)
     {
         var harness = new GatewayHarness();
 
@@ -207,45 +305,119 @@ public sealed class AdyenWebhookTests
         Assert.Empty(harness.Store.Values);
     }
 
-    /// <summary>One bad item in a delivery refuses the whole delivery before anything is written, so a good item beside it records nothing.</summary>
+    /// <summary>
+    /// One bad item in a delivery refuses the whole delivery before anything is written, so a good item beside it
+    /// records nothing.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_WritesNothingWhenAnyItemFailsVerification()
+    public async Task HandleAsync_OneItemFailsVerification_WritesNothing()
     {
         var harness = new GatewayHarness();
-        var good = AdyenSamples.Item(GatewayHarness.TestHmacKey, "AUTHORISATION", "true", GatewayHarness.TestMerchantAccount, AdyenSamples.Reference, AdyenSamples.PspReference);
-        var bad = AdyenSamples.Item(GatewayHarness.TestHmacKey, "AUTHORISATION", "true", GatewayHarness.TestMerchantAccount, "INV-2", "8816000000000003", "bm90LWEtc2lnbmF0dXJl");
+        var bad = AdyenSamples.Item(
+            GatewayHarness.TestHmacKey,
+            "AUTHORISATION",
+            "true",
+            GatewayHarness.TestMerchantAccount,
+            "hostpanel-INV-2",
+            "8816000000000003",
+            "bm90LWEtc2lnbmF0dXJl");
 
-        var reply = await DeliverAsync(harness, AdyenSamples.Envelope("false", good, bad));
+        var reply = await DeliverAsync(harness, AdyenSamples.Envelope("false", OwnItem(1), bad));
 
         Assert.Equal((int)HttpStatusCode.BadRequest, reply.Status);
         Assert.Empty(harness.Store.Values);
     }
 
-    /// <summary>Several good items are all recorded.</summary>
+    /// <summary>
+    /// Several good items are all recorded.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_RecordsEverySuccessfulAuthorisationOfADelivery()
+    public async Task HandleAsync_SeveralGoodItems_AreAllRecorded()
     {
         var harness = new GatewayHarness();
-        var first = AdyenSamples.Item(GatewayHarness.TestHmacKey, "AUTHORISATION", "true", GatewayHarness.TestMerchantAccount, "INV-1", "psp-1");
-        var second = AdyenSamples.Item(GatewayHarness.TestHmacKey, "AUTHORISATION", "true", GatewayHarness.TestMerchantAccount, "INV-2", "psp-2");
 
-        await DeliverAsync(harness, AdyenSamples.Envelope("false", first, second));
+        await DeliverAsync(harness, AdyenSamples.Envelope("false", OwnItem(1), OwnItem(2)));
 
-        Assert.Equal("psp-1", harness.Store.Values[AdyenPaymentReferences.KeyFor("INV-1")]);
-        Assert.Equal("psp-2", harness.Store.Values[AdyenPaymentReferences.KeyFor("INV-2")]);
+        Assert.Equal("psp-1", harness.Store.Values[AdyenPaymentReferences.KeyFor("hostpanel-INV-1")]);
+        Assert.Equal("psp-2", harness.Store.Values[AdyenPaymentReferences.KeyFor("hostpanel-INV-2")]);
     }
 
-    /// <summary>A call that is not the declared callback route is answered with a problem and writes nothing.</summary>
+    /// <summary>
+    /// A delivery of more items than the cap is refused whole, and one of exactly the cap is accepted.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_AnswersAProblemForAnythingButTheDeclaredCallback()
+    public async Task HandleAsync_MoreItemsThanTheCap_IsRefusedAndTheCapItselfIsAccepted()
+    {
+        var harness = new GatewayHarness();
+        var atTheCap = Enumerable.Range(1, AdyenWebhookEndpoint.MaxItems).Select(OwnItem).ToArray();
+        var overTheCap = Enumerable.Range(1, AdyenWebhookEndpoint.MaxItems + 1).Select(OwnItem).ToArray();
+
+        var over = await DeliverAsync(harness, AdyenSamples.Envelope("false", overTheCap));
+        Assert.Equal((int)HttpStatusCode.BadRequest, over.Status);
+        Assert.Empty(harness.Store.Values);
+
+        var accepted = await DeliverAsync(harness, AdyenSamples.Envelope("false", atTheCap));
+        Assert.Equal((int)HttpStatusCode.OK, accepted.Status);
+        Assert.Equal(AdyenWebhookEndpoint.MaxItems + 1, harness.Store.Values.Count);
+    }
+
+    /// <summary>
+    /// When the plugin already holds as many payments as it records, the delivery is answered 503 so Adyen sends it
+    /// again, a warning is written, and nothing more is stored.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task HandleAsync_TheStoreHoldsTheMostItRecords_AnswersServiceUnavailable()
+    {
+        var harness = new GatewayHarness();
+        var now = new DateTimeOffset(2026, 11, 12, 10, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        var index = string.Join(
+            '\n', Enumerable.Range(0, AdyenPaymentReferenceStore.MaxRecorded).Select(n => $"digest{n};{now}"));
+        await harness.Store.SetAsync("adyen:psp-index", index, CancellationToken.None);
+        var keys = harness.Store.Values.Count;
+
+        var reply = await DeliverAsync(harness, AdyenSamples.Notification());
+
+        Assert.Equal((int)HttpStatusCode.ServiceUnavailable, reply.Status);
+        Assert.Equal("Try again later", TextOf(reply));
+        Assert.Equal(keys, harness.Store.Values.Count);
+        var entry = Assert.Single(harness.Logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal("An Adyen authorisation could not be recorded because the plugin store is full", entry.Message);
+    }
+
+    /// <summary>
+    /// When the host refuses the write because its own quota is used up, the refusal is not hidden: the delivery is not
+    /// acknowledged, so Adyen sends it again, and nothing is half recorded.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task HandleAsync_TheHostRefusesTheWrite_IsNotAcknowledged()
+    {
+        var harness = new GatewayHarness();
+        harness.Store.MaxKeys = 0;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DeliverAsync(harness, AdyenSamples.Notification()));
+
+        Assert.Empty(harness.Store.Values);
+    }
+
+    /// <summary>
+    /// A call that is not the declared callback route is answered with a problem and writes nothing.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task HandleAsync_AnythingButTheDeclaredCallback_IsAnsweredWithAProblem()
     {
         var harness = new GatewayHarness();
 
-        var otherRoute = await harness.Gateway.HandleAsync(AdyenSamples.Delivery(AdyenSamples.Notification(), route: "/other"), CancellationToken.None);
-        var otherArea = await harness.Gateway.HandleAsync(AdyenSamples.Delivery(AdyenSamples.Notification(), area: PluginArea.Client), CancellationToken.None);
+        var otherRoute = await harness.Gateway.HandleAsync(
+            AdyenSamples.Delivery(AdyenSamples.Notification(), route: "/other"), CancellationToken.None);
+        var otherArea = await harness.Gateway.HandleAsync(
+            AdyenSamples.Delivery(AdyenSamples.Notification(), area: PluginArea.Client), CancellationToken.None);
 
         Assert.Equal(PluginReplyKind.Problem, otherRoute.Kind);
         Assert.Equal((int)HttpStatusCode.NotFound, otherRoute.Status);
@@ -253,10 +425,12 @@ public sealed class AdyenWebhookTests
         Assert.Empty(harness.Store.Values);
     }
 
-    /// <summary>The webhook writes no key or signature to the log, whatever the outcome.</summary>
+    /// <summary>
+    /// The webhook writes no key or signature to the log, whatever the outcome.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_NeverLogsAKeyOrASignature()
+    public async Task HandleAsync_ARefusedDelivery_NeverLogsAKeyOrASignature()
     {
         var harness = new GatewayHarness();
         var body = AdyenSamples.Notification(signature: "c2VjcmV0LXNpZ25hdHVyZQ==");

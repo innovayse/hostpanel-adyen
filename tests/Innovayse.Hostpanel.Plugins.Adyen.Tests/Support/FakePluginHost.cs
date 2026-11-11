@@ -2,7 +2,10 @@ using Hostpanel.Sdk.Plugins.Host;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
 
-/// <summary>A stand-in for the host facts a call carries: a callback never reads them, so every member refuses, and a test fails loudly if the plugin ever starts to.</summary>
+/// <summary>
+/// A stand-in for the host facts a call carries: a callback never reads them, so every member refuses, and a test fails
+/// loudly if the plugin ever starts to.
+/// </summary>
 internal sealed class FakePluginHost : IPluginHostApi
 {
     /// <inheritdoc/>

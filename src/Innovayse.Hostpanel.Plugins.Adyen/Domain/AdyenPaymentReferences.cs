@@ -1,22 +1,111 @@
 namespace Innovayse.Hostpanel.Plugins.Adyen.Domain;
 
 /// <summary>
-/// The keys under which the plugin keeps the payment reference Adyen reports for a payment. A refund is made against that
-/// reference, and the Checkout API does not return it when a payment link is read, so the webhook records it and a refund
-/// reads it back. The key is made from the digest of the merchant reference, so any order number is a valid store key.
+/// The merchant reference format of this plugin and the keys under which the plugin keeps the payment reference Adyen
+/// reports for a payment. A reference made by the plugin starts with <see cref="Prefix"/>, which is how the webhook
+/// tells the payments of this plugin from any other payment on the same merchant account and records only the former,
+/// so the plugin's store holds one entry per payment of its own and nothing else.
 /// </summary>
 internal static class AdyenPaymentReferences
 {
-    /// <summary>The prefix of every key, which keeps this plugin's keys apart from any other use of its store.</summary>
+    /// <summary>
+    /// The start of every merchant reference the plugin creates.
+    /// </summary>
+    public const string Prefix = "hostpanel-";
+
+    /// <summary>
+    /// The most characters Adyen accepts in the merchant reference of a payment link.
+    /// </summary>
+    public const int MaxReferenceLength = 80;
+
+    /// <summary>
+    /// The longest order number the plugin can turn into a merchant reference.
+    /// </summary>
+    public const int MaxOrderNumberLength = MaxReferenceLength - PrefixLength;
+
+    /// <summary>
+    /// The number of characters of <see cref="Prefix"/>; a test holds the two together.
+    /// </summary>
+    internal const int PrefixLength = 10;
+
+    /// <summary>
+    /// The prefix of every store key, which keeps this plugin's keys apart from any other use of its store.
+    /// </summary>
     private const string KeyPrefix = "adyen:psp:";
 
-    /// <summary>Builds the store key of the payment that was created with a merchant reference.</summary>
-    /// <param name="merchantReference">The merchant reference of the payment link, the order number of the host.</param>
-    /// <returns>The key: letters, digits and colons only, well inside the store's 200 characters.</returns>
-    /// <exception cref="ArgumentException"><paramref name="merchantReference"/> is null, empty or white space.</exception>
-    public static string KeyFor(string merchantReference)
+    /// <summary>
+    /// How many hexadecimal digits of the digest a store key keeps: 128 bits, far more than the few hundred keys the
+    /// store holds need, and short enough for the index of the keys to stay small.
+    /// </summary>
+    private const int DigestLength = 32;
+
+    /// <summary>
+    /// Builds the merchant reference of the payment of an order.
+    /// </summary>
+    /// <param name="orderNumber">The host's order number.</param>
+    /// <returns>The merchant reference: the prefix and the order number.</returns>
+    /// <exception cref="ArgumentException">
+    /// The order number is empty or longer than <see cref="MaxOrderNumberLength"/>.
+    /// </exception>
+    public static string ForOrder(string orderNumber)
+    {
+        if (string.IsNullOrWhiteSpace(orderNumber) || orderNumber.Length > MaxOrderNumberLength)
+        {
+            throw new ArgumentException(
+                $"The order number must be 1 to {MaxOrderNumberLength} characters.", nameof(orderNumber));
+        }
+
+        return Prefix + orderNumber;
+    }
+
+    /// <summary>
+    /// Tells whether a merchant reference is one this plugin created.
+    /// </summary>
+    /// <param name="merchantReference">The merchant reference of a notification; may be <see langword="null"/>.</param>
+    /// <returns>
+    /// <see langword="true"/> for the prefix followed by at least one more character, within Adyen's limit.
+    /// </returns>
+    public static bool IsOwn(string? merchantReference)
+    {
+        return merchantReference is { Length: > 0 and <= MaxReferenceLength }
+            && merchantReference.StartsWith(Prefix, StringComparison.Ordinal)
+            && merchantReference.Length > Prefix.Length;
+    }
+
+    /// <summary>
+    /// Builds the digest that names the store entry of a merchant reference.
+    /// </summary>
+    /// <param name="merchantReference">The merchant reference of the payment link.</param>
+    /// <returns>Lower case hexadecimal, <see cref="DigestLength"/> characters.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="merchantReference"/> is null, empty or white space.
+    /// </exception>
+    public static string DigestOf(string merchantReference)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(merchantReference);
-        return KeyPrefix + AdyenDigests.Sha256Hex(merchantReference);
+        return AdyenDigests.Sha256Hex(merchantReference)[..DigestLength];
+    }
+
+    /// <summary>
+    /// Builds the store key of the payment that was created with a merchant reference.
+    /// </summary>
+    /// <param name="merchantReference">The merchant reference of the payment link.</param>
+    /// <returns>The key: letters, digits and colons only, well inside the store's 200 characters.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="merchantReference"/> is null, empty or white space.
+    /// </exception>
+    public static string KeyFor(string merchantReference)
+    {
+        return KeyPrefix + DigestOf(merchantReference);
+    }
+
+    /// <summary>
+    /// Builds the store key that a digest from the index of recorded payments names.
+    /// </summary>
+    /// <param name="digest">A digest made by <see cref="DigestOf"/>.</param>
+    /// <returns>The key.</returns>
+    public static string KeyOfDigest(string digest)
+    {
+        return KeyPrefix + digest;
     }
 }

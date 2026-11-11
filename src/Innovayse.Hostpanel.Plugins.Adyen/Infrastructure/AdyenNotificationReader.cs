@@ -5,10 +5,14 @@ using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Dtos;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Infrastructure;
 
-/// <summary>Reads the JSON body of an Adyen webhook into notification items.</summary>
+/// <summary>
+/// Reads the JSON body of an Adyen webhook into notification items.
+/// </summary>
 internal sealed class AdyenNotificationReader : IAdyenNotificationReader
 {
-    /// <summary>How the JSON of a webhook is read: property names are given on the wire records.</summary>
+    /// <summary>
+    /// How the JSON of a webhook is read: property names are given on the wire records.
+    /// </summary>
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     /// <inheritdoc/>
