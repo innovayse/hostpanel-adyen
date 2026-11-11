@@ -24,7 +24,7 @@ public sealed class AdyenClientOptionsTests
     {
         var options = new AdyenClientOptions(AdyenMode.Live, GatewayHarness.LiveApiKey, "Acme", GatewayHarness.LiveUrlPrefix);
 
-        Assert.Equal("https://1797a841fbb37ca7-Acme-checkout-live.adyenpayments.com/checkout/v71", AdyenEndpoints.BaseAddress(options));
+        Assert.Equal("https://1797a841fbb37ca7-acme-checkout-live.adyenpayments.com/checkout/v71", AdyenEndpoints.BaseAddress(options));
     }
 
     /// <summary>Live mode without a usable prefix is refused when the options are built, and the message never holds the key or the prefix.</summary>

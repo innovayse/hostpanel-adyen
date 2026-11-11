@@ -26,7 +26,7 @@ internal sealed class GatewayHarness
     public const string LiveHmacKey = "0A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F9";
 
     /// <summary>The live URL prefix saved with <see cref="LiveSettings"/>.</summary>
-    public const string LiveUrlPrefix = "1797a841fbb37ca7-Acme";
+    public const string LiveUrlPrefix = "1797a841fbb37ca7-acme";
 
     /// <summary>Initializes the harness.</summary>
     /// <param name="overrides">Settings to replace; a <see langword="null"/> value removes the setting.</param>
