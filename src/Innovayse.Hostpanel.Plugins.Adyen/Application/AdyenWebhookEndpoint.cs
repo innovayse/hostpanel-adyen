@@ -1,0 +1,171 @@
+using System.Net;
+using System.Net.Mime;
+using System.Text;
+using Hostpanel.Sdk.Plugins.Endpoints;
+using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Store;
+using Innovayse.Hostpanel.Plugins.Adyen.Application.Interfaces;
+using Innovayse.Hostpanel.Plugins.Adyen.Domain;
+using Innovayse.Hostpanel.Plugins.Adyen.Domain.Enums;
+using Microsoft.Extensions.Logging;
+
+namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
+
+/// <summary>
+/// Receives the Adyen webhook the host forwards to the plugin's callback route. It changes one thing only: for a successful
+/// authorisation it records the payment reference Adyen reports, because a refund is made against that reference and the
+/// Checkout API does not return it when a payment link is read. It never decides the state of a payment: that is the host's
+/// polling of <see cref="AdyenPaymentGateway.GetStatusAsync"/>, which always reads Adyen's own state.
+/// </summary>
+/// <remarks>
+/// Nothing is written before every item of the delivery has passed verification: the live flag and the merchant account
+/// must be those of the configured mode, and the HMAC signature must hold. An unsigned request therefore can never fill the
+/// plugin's store. Adyen retries any answer that is not 200 with <c>[accepted]</c>, so an event the plugin does not act on is
+/// still acknowledged, and only a delivery that fails verification, or reaches a plugin with no usable key, is refused.
+/// </remarks>
+internal sealed class AdyenWebhookEndpoint
+{
+    /// <summary>The callback path declared in <c>plugin.json</c> under <c>api.callbacks</c>; the host serves it at <c>/api/plugins/adyen/callback/webhook</c>.</summary>
+    public const string Route = "/webhook";
+
+    /// <summary>The media type of every answer: Adyen reads only the status and the acknowledgement text.</summary>
+    private const string TextPlain = MediaTypeNames.Text.Plain + "; charset=utf-8";
+
+    /// <summary>The acknowledgement body Adyen waits for before it stops redelivering a notification.</summary>
+    private const string Acknowledged = "[accepted]";
+
+    /// <summary>The body of a delivery that failed verification; it names nothing about why, so it teaches a forger nothing.</summary>
+    private const string Refused = "Invalid notification";
+
+    /// <summary>The body answered when the plugin has no merchant account or HMAC key and so can verify nothing.</summary>
+    private const string NotConfigured = "Webhook is not configured";
+
+    /// <summary>The error code of the problem answered for a call that is not the declared route.</summary>
+    private const string RouteNotFoundCode = "route_not_found";
+
+    /// <summary>The environment the plugin is set to; a notification of the other one is refused.</summary>
+    private readonly AdyenMode _mode;
+
+    /// <summary>The merchant account of the mode, or null when none is saved.</summary>
+    private readonly string? _merchantAccount;
+
+    /// <summary>The HMAC key of the mode, as hexadecimal text, or null when none is saved.</summary>
+    private readonly string? _hmacKey;
+
+    /// <summary>Reads the body of the delivery.</summary>
+    private readonly IAdyenNotificationReader _reader;
+
+    /// <summary>The plugin's own store, where the payment references are kept.</summary>
+    private readonly IPluginStore _store;
+
+    /// <summary>Structured logger; it never receives a header, a body or a key.</summary>
+    private readonly ILogger _logger;
+
+    /// <summary>Initializes a new instance of the <see cref="AdyenWebhookEndpoint"/> class.</summary>
+    /// <param name="mode">The environment the plugin is set to.</param>
+    /// <param name="merchantAccount">The merchant account of the mode, or null when none is saved.</param>
+    /// <param name="hmacKey">The HMAC key of the mode as hexadecimal text, or null when none is saved.</param>
+    /// <param name="reader">Reads the body of a delivery.</param>
+    /// <param name="store">The plugin's own store.</param>
+    /// <param name="logger">Structured logger.</param>
+    public AdyenWebhookEndpoint(
+        AdyenMode mode,
+        string? merchantAccount,
+        string? hmacKey,
+        IAdyenNotificationReader reader,
+        IPluginStore store,
+        ILogger logger)
+    {
+        _mode = mode;
+        _merchantAccount = merchantAccount;
+        _hmacKey = hmacKey;
+        _reader = reader;
+        _store = store;
+        _logger = logger;
+    }
+
+    /// <summary>Answers one delivery.</summary>
+    /// <param name="call">The callback call the host forwarded: raw body and headers.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A raw reply: 200 with the acknowledgement for an accepted delivery, 400 for a refused one.</returns>
+    public async Task<PluginReply> HandleAsync(PluginCall call, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+
+        if (call.Area != PluginArea.Callback || call.Method != PluginRouteMethod.Post || call.Route != Route)
+        {
+            // The host only forwards declared callback routes; this guards a call made some other way.
+            return PluginReply.Problem((int)HttpStatusCode.NotFound, RouteNotFoundCode);
+        }
+
+        if (_merchantAccount is not { } merchantAccount || _hmacKey is not { } hmacKey || !AdyenWebhookSignature.IsWellFormedKey(hmacKey))
+        {
+            _logger.LogWarning("An Adyen webhook arrived but the {Mode} mode has no usable merchant account and HMAC key, so it cannot be verified", _mode);
+            return Text(HttpStatusCode.BadRequest, NotConfigured);
+        }
+
+        var items = _reader.Read(call.Body.Span);
+        if (items is null || items.Count == 0 || !items.All(item => IsVerified(item, merchantAccount, hmacKey)))
+        {
+            _logger.LogWarning("An Adyen webhook was refused: it is unreadable, or an item is not of the {Mode} mode and merchant account or has no valid signature", _mode);
+            return Text(HttpStatusCode.BadRequest, Refused);
+        }
+
+        foreach (var item in items.Where(i => i.IsSuccessfulAuthorisation()))
+        {
+            await RecordAsync(item, ct);
+        }
+
+        return Text(HttpStatusCode.OK, Acknowledged);
+    }
+
+    /// <summary>Builds a plain text answer.</summary>
+    /// <param name="status">The HTTP status.</param>
+    /// <param name="body">The text.</param>
+    /// <returns>The raw reply.</returns>
+    private static PluginReply Text(HttpStatusCode status, string body)
+    {
+        return PluginReply.Raw((int)status, Encoding.UTF8.GetBytes(body), TextPlain);
+    }
+
+    /// <summary>Tells whether an item belongs to this mode and merchant account and carries a valid signature.</summary>
+    /// <param name="item">The notification item.</param>
+    /// <param name="merchantAccount">The merchant account of the mode.</param>
+    /// <param name="hmacKey">The HMAC key of the mode.</param>
+    /// <returns><see langword="true"/> when the item can be acted on.</returns>
+    private bool IsVerified(AdyenNotification item, string merchantAccount, string hmacKey)
+    {
+        return item.Live == (_mode == AdyenMode.Live)
+            && string.Equals(item.MerchantAccountCode, merchantAccount, StringComparison.Ordinal)
+            && AdyenWebhookSignature.IsValid(item, hmacKey);
+    }
+
+    /// <summary>
+    /// Records the payment reference of a verified, successful authorisation under its merchant reference. The first reference
+    /// recorded stays: the store has no compare and set, and a refund must never be redirected to another payment by a later
+    /// delivery, so a different reference for the same merchant reference is logged and dropped.
+    /// </summary>
+    /// <param name="item">The verified notification item.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A task that completes when the reference is recorded or found to be there already.</returns>
+    private async Task RecordAsync(AdyenNotification item, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(item.MerchantReference) || string.IsNullOrWhiteSpace(item.PspReference))
+        {
+            return;
+        }
+
+        var key = AdyenPaymentReferences.KeyFor(item.MerchantReference);
+        var earlier = await _store.GetAsync(key, ct);
+        if (earlier is null)
+        {
+            await _store.SetAsync(key, item.PspReference, ct);
+            return;
+        }
+
+        if (!string.Equals(earlier, item.PspReference, StringComparison.Ordinal))
+        {
+            _logger.LogWarning("An Adyen authorisation named a second payment reference for a payment that already has one, so it was ignored");
+        }
+    }
+}

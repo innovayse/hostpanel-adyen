@@ -1,0 +1,187 @@
+{
+  "manifestVersion": 2,
+  "id": "adyen",
+  "name": "Adyen",
+  "version": "1.0.0",
+  "author": "Innovayse",
+  "description": "Payments through Adyen's hosted payment page with cards and local methods, with refunds and cancellation.",
+  "type": "Payment",
+  "category": "Payment Gateways",
+  "color": "#00D16A",
+  "tags": ["payments", "checkout", "adyen", "cards", "refunds"],
+  "icon": "assets/icon.svg",
+  "entryPoint": "Innovayse.Hostpanel.Plugins.Adyen.Application.AdyenPaymentGateway",
+  "sdkVersion": "1.0",
+  "license": "Proprietary",
+  "minHostVersion": "0.4.0",
+  "permissions": [],
+  "documentationUrl": "https://github.com/innovayse/hostpanel-adyen#readme",
+  "supportUrl": "https://github.com/innovayse/hostpanel-adyen/issues",
+  "showInIntegrations": true,
+  "integrationsCategory": "Payment Gateways",
+  "capabilities": ["endpoints"],
+  "api": {
+    "callbacks": [
+      { "method": "post", "path": "/webhook" }
+    ]
+  },
+  "settings": [
+    {
+      "key": "mode",
+      "label": "setting.mode",
+      "type": "select",
+      "required": true,
+      "default": "test",
+      "description": "setting.mode.help",
+      "options": [
+        { "value": "test", "label": "Test (no real money)" },
+        { "value": "live", "label": "Live (real money)" }
+      ]
+    },
+    {
+      "key": "currency",
+      "label": "setting.currency",
+      "type": "select",
+      "required": true,
+      "default": "EUR",
+      "description": "setting.currency.help",
+      "options": [
+        { "value": "AUD", "label": "AUD" },
+        { "value": "BGN", "label": "BGN" },
+        { "value": "BRL", "label": "BRL" },
+        { "value": "CAD", "label": "CAD" },
+        { "value": "CHF", "label": "CHF" },
+        { "value": "CNY", "label": "CNY" },
+        { "value": "CZK", "label": "CZK" },
+        { "value": "DKK", "label": "DKK" },
+        { "value": "EUR", "label": "EUR" },
+        { "value": "GBP", "label": "GBP" },
+        { "value": "HKD", "label": "HKD" },
+        { "value": "HUF", "label": "HUF" },
+        { "value": "ILS", "label": "ILS" },
+        { "value": "JPY", "label": "JPY" },
+        { "value": "MXN", "label": "MXN" },
+        { "value": "NOK", "label": "NOK" },
+        { "value": "NZD", "label": "NZD" },
+        { "value": "PLN", "label": "PLN" },
+        { "value": "RON", "label": "RON" },
+        { "value": "SEK", "label": "SEK" },
+        { "value": "SGD", "label": "SGD" },
+        { "value": "THB", "label": "THB" },
+        { "value": "USD", "label": "USD" },
+        { "value": "ZAR", "label": "ZAR" }
+      ]
+    },
+    {
+      "key": "test_api_key",
+      "label": "setting.testApiKey",
+      "type": "secret",
+      "required": false,
+      "description": "setting.testApiKey.help"
+    },
+    {
+      "key": "test_merchant_account",
+      "label": "setting.testMerchantAccount",
+      "type": "text",
+      "required": false,
+      "description": "setting.testMerchantAccount.help"
+    },
+    {
+      "key": "test_hmac_key",
+      "label": "setting.testHmacKey",
+      "type": "secret",
+      "required": false,
+      "description": "setting.testHmacKey.help"
+    },
+    {
+      "key": "live_api_key",
+      "label": "setting.liveApiKey",
+      "type": "secret",
+      "required": false,
+      "description": "setting.liveApiKey.help"
+    },
+    {
+      "key": "live_merchant_account",
+      "label": "setting.liveMerchantAccount",
+      "type": "text",
+      "required": false,
+      "description": "setting.liveMerchantAccount.help"
+    },
+    {
+      "key": "live_hmac_key",
+      "label": "setting.liveHmacKey",
+      "type": "secret",
+      "required": false,
+      "description": "setting.liveHmacKey.help"
+    },
+    {
+      "key": "live_url_prefix",
+      "label": "setting.liveUrlPrefix",
+      "type": "text",
+      "required": false,
+      "description": "setting.liveUrlPrefix.help"
+    }
+  ],
+  "locales": {
+    "en": {
+      "setting.mode": "Mode",
+      "setting.mode.help": "Test uses the test API key, merchant account and endpoint and moves no money. Switch to Live only when the live settings below are saved.",
+      "setting.currency": "Currency",
+      "setting.currency.help": "The one currency this plugin charges in. Invoices in any other currency are not offered Adyen.",
+      "setting.testApiKey": "Test API key",
+      "setting.testApiKey.help": "The API key of the test Customer Area. Used while the mode is Test. It must differ from the live key.",
+      "setting.testMerchantAccount": "Test merchant account",
+      "setting.testMerchantAccount.help": "The name of the merchant account in the test Customer Area. Used while the mode is Test.",
+      "setting.testHmacKey": "Test webhook HMAC key",
+      "setting.testHmacKey.help": "The HMAC key of the test standard webhook, in hexadecimal. The webhook records the payment reference a refund needs.",
+      "setting.liveApiKey": "Live API key",
+      "setting.liveApiKey.help": "The API key of the live Customer Area. Used while the mode is Live. It must differ from the test key.",
+      "setting.liveMerchantAccount": "Live merchant account",
+      "setting.liveMerchantAccount.help": "The name of the merchant account in the live Customer Area. Used while the mode is Live.",
+      "setting.liveHmacKey": "Live webhook HMAC key",
+      "setting.liveHmacKey.help": "The HMAC key of the live standard webhook, in hexadecimal. The webhook records the payment reference a refund needs.",
+      "setting.liveUrlPrefix": "Live URL prefix",
+      "setting.liveUrlPrefix.help": "The live URL prefix of the company account, shown under Developers, API URLs. Letters, digits and hyphens only. Needed in Live mode."
+    },
+    "ru": {
+      "setting.mode": "Режим",
+      "setting.mode.help": "Режим Test использует тестовые ключ API, торговый аккаунт и адрес и не двигает деньги. Переключайтесь на Live только после сохранения боевых настроек ниже.",
+      "setting.currency": "Валюта",
+      "setting.currency.help": "Единственная валюта, в которой плагин принимает платежи. Счета в другой валюте не получают Adyen.",
+      "setting.testApiKey": "Тестовый ключ API",
+      "setting.testApiKey.help": "Ключ API из тестовой Customer Area. Используется в режиме Test. Он должен отличаться от боевого ключа.",
+      "setting.testMerchantAccount": "Тестовый торговый аккаунт",
+      "setting.testMerchantAccount.help": "Имя торгового аккаунта в тестовой Customer Area. Используется в режиме Test.",
+      "setting.testHmacKey": "HMAC-ключ тестового вебхука",
+      "setting.testHmacKey.help": "HMAC-ключ стандартного тестового вебхука в шестнадцатеричном виде. Вебхук запоминает ссылку на платёж, нужную для возврата.",
+      "setting.liveApiKey": "Боевой ключ API",
+      "setting.liveApiKey.help": "Ключ API из боевой Customer Area. Используется в режиме Live. Он должен отличаться от тестового ключа.",
+      "setting.liveMerchantAccount": "Боевой торговый аккаунт",
+      "setting.liveMerchantAccount.help": "Имя торгового аккаунта в боевой Customer Area. Используется в режиме Live.",
+      "setting.liveHmacKey": "HMAC-ключ боевого вебхука",
+      "setting.liveHmacKey.help": "HMAC-ключ стандартного боевого вебхука в шестнадцатеричном виде. Вебхук запоминает ссылку на платёж, нужную для возврата.",
+      "setting.liveUrlPrefix": "Префикс боевого адреса",
+      "setting.liveUrlPrefix.help": "Префикс боевого адреса компании из раздела Developers, API URLs. Только буквы, цифры и дефисы. Нужен в режиме Live."
+    },
+    "hy": {
+      "setting.mode": "Ռեժիմ",
+      "setting.mode.help": "Test ռեժիմը օգտագործում է փորձնական API բանալին, առևտրային հաշիվը և հասցեն և գումար չի տեղափոխում։ Live անցեք միայն ներքևի իրական կարգավորումները պահելուց հետո։",
+      "setting.currency": "Արժույթ",
+      "setting.currency.help": "Միակ արժույթը, որով plugin-ը վճարում է ընդունում։ Այլ արժույթով հաշիվներին Adyen չի առաջարկվում։",
+      "setting.testApiKey": "Փորձնական API բանալի",
+      "setting.testApiKey.help": "Փորձնական Customer Area-ի API բանալին։ Օգտագործվում է Test ռեժիմում։ Այն պետք է տարբերվի իրական բանալուց։",
+      "setting.testMerchantAccount": "Փորձնական առևտրային հաշիվ",
+      "setting.testMerchantAccount.help": "Առևտրային հաշվի անունը փորձնական Customer Area-ում։ Օգտագործվում է Test ռեժիմում։",
+      "setting.testHmacKey": "Փորձնական վեբհուքի HMAC բանալի",
+      "setting.testHmacKey.help": "Փորձնական ստանդարտ վեբհուքի HMAC բանալին տասնվեցական տեսքով։ Վեբհուքը հիշում է վերադարձի համար անհրաժեշտ վճարման հղումը։",
+      "setting.liveApiKey": "Իրական API բանալի",
+      "setting.liveApiKey.help": "Իրական Customer Area-ի API բանալին։ Օգտագործվում է Live ռեժիմում։ Այն պետք է տարբերվի փորձնական բանալուց։",
+      "setting.liveMerchantAccount": "Իրական առևտրային հաշիվ",
+      "setting.liveMerchantAccount.help": "Առևտրային հաշվի անունը իրական Customer Area-ում։ Օգտագործվում է Live ռեժիմում։",
+      "setting.liveHmacKey": "Իրական վեբհուքի HMAC բանալի",
+      "setting.liveHmacKey.help": "Իրական ստանդարտ վեբհուքի HMAC բանալին տասնվեցական տեսքով։ Վեբհուքը հիշում է վերադարձի համար անհրաժեշտ վճարման հղումը։",
+      "setting.liveUrlPrefix": "Իրական հասցեի նախածանց",
+      "setting.liveUrlPrefix.help": "Ընկերության իրական հասցեի նախածանցը Developers, API URLs բաժնից։ Միայն տառեր, թվեր և գծիկներ։ Անհրաժեշտ է Live ռեժիմում։"
+    }
+  }
+}
