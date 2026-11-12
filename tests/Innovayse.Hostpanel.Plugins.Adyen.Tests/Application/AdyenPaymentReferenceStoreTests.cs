@@ -258,7 +258,6 @@ public sealed class AdyenPaymentReferenceStoreTests
 
         Assert.Equal(AdyenRecordOutcome.StoreFull, outcome);
     }
-    }
 
     /// <summary>
     /// When the write of the index fails, no entry has been written, so nothing is left that no index names.

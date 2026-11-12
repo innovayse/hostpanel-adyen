@@ -444,9 +444,9 @@ public sealed class AdyenWebhookTests
         Assert.Equal("An Adyen authorisation could not be recorded because the plugin store is full", entry.Message);
     }
 
+    /// <summary>
     /// When the host refuses the write because its own quota is used up, the delivery is answered 503, so Adyen sends
     /// it again, and nothing is half recorded.
-    /// 503, so Adyen sends it again, and nothing is half recorded.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
