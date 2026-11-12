@@ -49,7 +49,8 @@ public sealed class AdyenConfigurationTests
     }
 
     /// <summary>
-    /// A mode that is neither test nor live is refused before any call, so a typo cannot reach live money.
+    /// A mode that is neither the word test nor the word live, in lower case as the setting offers them, is refused
+    /// before any call, so a typo cannot reach live money.
     /// </summary>
     /// <param name="mode">The mode setting.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
@@ -57,6 +58,8 @@ public sealed class AdyenConfigurationTests
     [InlineData("prod")]
     [InlineData("production")]
     [InlineData("1")]
+    [InlineData("LIVE")]
+    [InlineData("Test")]
     public async Task GetStatusAsync_AnUnknownMode_IsRefusedBeforeAnyCall(string mode)
     {
         var harness = new GatewayHarness(GatewayHarness.LiveWith((AdyenConfigKeys.Mode, mode)));
@@ -102,13 +105,13 @@ public sealed class AdyenConfigurationTests
     }
 
     /// <summary>
-    /// The mode is read without regard to case or spaces.
+    /// The mode is read without regard to the spaces a pasted value carries.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task GetStatusAsync_TheModeInCapitalsWithSpaces_IsRead()
+    public async Task GetStatusAsync_TheModeWithSpaces_IsRead()
     {
-        var harness = new GatewayHarness(GatewayHarness.LiveWith((AdyenConfigKeys.Mode, "  LIVE ")));
+        var harness = new GatewayHarness(GatewayHarness.LiveWith((AdyenConfigKeys.Mode, "  live ")));
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.LiveLinkPath, HttpStatusCode.OK, AdyenSamples.Link());
 
         await ReadStatusAsync(harness);
