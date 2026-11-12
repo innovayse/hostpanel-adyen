@@ -117,10 +117,11 @@ internal static class AdyenSamples
         string? updatedAt = null)
     {
         var updated = updatedAt is null ? string.Empty : $",\"updatedAt\":\"{updatedAt}\"";
-        return $$"""
+        var head = $$$"""
             {"id":"{{{id}}}","status":"{{{status}}}","url":"{{{url}}}","reference":"{{{reference}}}",
-             "merchantAccount":"AcmeTest","amount":{"currency":"{{{currency}}}","value":{{{amountJson}}}}{{{updated}}}}
+             "merchantAccount":"AcmeTest","amount":{"currency":"{{{currency}}}","value":{{{amountJson}}}}
             """;
+        return head + updated + "}";
     }
 
     /// <summary>
