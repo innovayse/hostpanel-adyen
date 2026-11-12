@@ -199,6 +199,36 @@ public sealed class AdyenWebhookTests
     }
 
     /// <summary>
+    /// A delivery whose member names are written in another case than the documented one is refused and writes nothing,
+    /// even though it is signed with the right key: the names are read exactly, never loosely.
+    /// </summary>
+    /// <param name="documented">The member name as Adyen documents it.</param>
+    /// <param name="written">The same name in another case.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("live", "Live")]
+    [InlineData("notificationItems", "NotificationItems")]
+    [InlineData("NotificationRequestItem", "notificationRequestItem")]
+    [InlineData("hmacSignature", "HmacSignature")]
+    [InlineData("pspReference", "PspReference")]
+    [InlineData("eventCode", "EventCode")]
+    public async Task HandleAsync_ADeliveryWithAMemberNameInAnotherCase_IsRefusedAndWritesNothing(
+        string documented, string written)
+    {
+        var harness = new GatewayHarness();
+        var body = AdyenSamples.Notification();
+        Assert.Contains($"\"{documented}\":", body, StringComparison.Ordinal);
+
+        var reply = await DeliverAsync(
+            harness, body.Replace($"\"{documented}\":", $"\"{written}\":", StringComparison.Ordinal));
+
+        Assert.Equal((int)HttpStatusCode.BadRequest, reply.Status);
+        Assert.Equal("Invalid notification", TextOf(reply));
+        Assert.Empty(harness.Store.Values);
+        Assert.Equal(0, harness.Store.Writes);
+    }
+
+    /// <summary>
     /// A delivery for another merchant account, or one flagged live while the plugin is in test mode, is refused even
     /// when it is signed with the right key.
     /// </summary>
@@ -396,7 +426,7 @@ public sealed class AdyenWebhookTests
     public async Task HandleAsync_TheStoreHoldsTheMostItRecords_AnswersServiceUnavailable()
     {
         var harness = new GatewayHarness();
-        var now = new DateTimeOffset(2026, 11, 12, 10, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        var now = harness.Clock.GetUtcNow().ToUnixTimeSeconds();
         var index = string.Join(
             '\n',
             Enumerable.Range(0, AdyenPaymentReferenceStore.MaxRecorded)

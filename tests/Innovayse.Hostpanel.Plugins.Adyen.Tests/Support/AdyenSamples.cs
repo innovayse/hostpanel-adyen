@@ -78,6 +78,11 @@ internal static class AdyenSamples
     public const string LiveHost = GatewayHarness.LiveUrlPrefix + "-checkout-live.adyenpayments.com";
 
     /// <summary>
+    /// The moment every test clock starts at, which the samples that carry a time are written around.
+    /// </summary>
+    public static readonly DateTimeOffset ClockStart = new(2026, 11, 12, 10, 0, 0, TimeSpan.Zero);
+
+    /// <summary>
     /// Builds a payment instruction for the sample order.
     /// </summary>
     /// <param name="amountMinor">The amount in minor units.</param>

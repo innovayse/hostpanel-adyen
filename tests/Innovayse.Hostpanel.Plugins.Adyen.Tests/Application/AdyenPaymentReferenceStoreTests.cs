@@ -2,6 +2,7 @@ using Innovayse.Hostpanel.Plugins.Adyen.Application;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain.Enums;
 using Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Application;
 
@@ -34,7 +35,7 @@ public sealed class AdyenPaymentReferenceStoreTests
     /// <summary>
     /// The clock the age of an entry is measured with.
     /// </summary>
-    private readonly FixedTimeProvider _clock = new();
+    private readonly FakeTimeProvider _clock = new(AdyenSamples.ClockStart);
 
     /// <summary>
     /// Builds the merchant reference of the nth payment.
@@ -52,7 +53,7 @@ public sealed class AdyenPaymentReferenceStoreTests
     /// <returns>The seconds.</returns>
     private static long StartSeconds()
     {
-        return new DateTimeOffset(2026, 11, 12, 10, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        return AdyenSamples.ClockStart.ToUnixTimeSeconds();
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using Innovayse.Hostpanel.Plugins.Adyen.Application;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Configuration;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
 
@@ -98,7 +99,7 @@ internal sealed class GatewayHarness
     /// <summary>
     /// Gets the clock the gateway measures the age of a recorded payment reference with; a test moves it.
     /// </summary>
-    public FixedTimeProvider Clock { get; } = new();
+    public FakeTimeProvider Clock { get; } = new(AdyenSamples.ClockStart);
 
     /// <summary>
     /// Gets the gateway under test.
