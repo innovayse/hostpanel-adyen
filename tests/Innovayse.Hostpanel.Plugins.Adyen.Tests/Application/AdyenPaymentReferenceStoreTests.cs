@@ -202,8 +202,10 @@ public sealed class AdyenPaymentReferenceStoreTests
         _clock.Advance(AdyenPaymentReferenceStore.Retention);
         var again = await references.RecordAsync(ReferenceOf(9999), "psp", CancellationToken.None);
 
+        // One recording removes only its cap of aged entries; the rest wait for later recordings.
+        var left = AdyenPaymentReferenceStore.MaxRecorded - AdyenPaymentReferenceStore.MaxRemovalsPerRecording;
         Assert.Equal(AdyenRecordOutcome.Recorded, again);
-        Assert.Equal(2, _store.Values.Count);
+        Assert.Equal(left + 2, _store.Values.Count);
     }
 
     /// <summary>
