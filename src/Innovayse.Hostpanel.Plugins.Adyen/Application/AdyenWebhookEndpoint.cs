@@ -24,11 +24,10 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 /// the other payments of the merchant account never use up the store. Adyen retries any answer that is not 200 with
 /// <c>[accepted]</c>, so an event the plugin does not act on is still acknowledged, and only a delivery that fails
 /// verification, or reaches a plugin with no usable key, is refused. A delivery that cannot be recorded because the
-/// store is full is answered 503, so Adyen delivers it again. The host frees a place only when an entry has been
-/// kept for <see cref="AdyenPaymentReferenceStore.Retention"/>, which can be long after Adyen stops delivering, so a
-/// payment authorised while the store is full may never be recorded and its refund then has to be made in the Customer
-/// Area.
-/// How a reference is kept and counted is described by <see cref="AdyenPaymentReferenceStore"/>.
+/// store is full is answered 503, so Adyen delivers it again. The store frees a place only when an entry is older than
+/// <see cref="AdyenPaymentReferenceStore.Retention"/>, which can be long after Adyen stops delivering, so a payment
+/// authorised while the store is full may never be recorded and its refund then has to be made in the Customer Area.
+/// Recording is ordered and serialised as <see cref="AdyenPaymentReferenceStore"/> describes.
 /// </remarks>
 internal sealed class AdyenWebhookEndpoint
 {

@@ -14,11 +14,9 @@ All notable changes to this plugin are documented here. The format follows
   deadline and an answer from another host arrive as a `PluginHttpException` and are mapped to the plugin's own failure
   kinds in one place. The warning for such a failure now names the fault instead of the exception type. The tests drop
   those of the removed helpers and add `PluginHttpContract.AssertRedirectIsNotFollowedAsync`.
-- The payment references are kept as one entry per payment, written by one atomic conditional write with a time to live,
-  so the host removes an expired entry. The shared index, the writer lock, the pruning and their tests are gone. The
-  entries still alive are counted with a prefix listing, and a host whose store lacks the advanced capabilities gets a
-  plain write. The host limits a time to live to 30 days and a listing to 200 keys, so a payment reference is now kept
-  for 30 days instead of 120 and at most 200 payments are recorded at a time instead of 900.
+- On a store with the advanced capabilities the entry of each payment is written with `SetIfAbsentAsync` and no time to
+  live, and a refused write over the host quota ends the recording as store full, answered 503. The index, the
+  retention of 120 days and the ceiling of 900 payments are unchanged.
 - The webhook body is read with the exact member names of Adyen's standard webhook documentation, in the case the
   documentation shows, the way every answer of the API client already was. A member written in another case is no longer
   matched loosely, so a delivery that spells one differently is refused with 400.

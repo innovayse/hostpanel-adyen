@@ -2,7 +2,6 @@ using System.Net;
 using System.Text;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
-using Hostpanel.Sdk.Plugins.Store;
 using Innovayse.Hostpanel.Plugins.Adyen.Application;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Configuration;
@@ -87,7 +86,7 @@ public sealed class AdyenWebhookTests
         Assert.Equal(PluginReplyKind.Raw, reply.Kind);
         Assert.Equal((int)HttpStatusCode.OK, reply.Status);
         Assert.Equal("[accepted]", TextOf(reply));
-        Assert.Equal(AdyenSamples.PspReference, await harness.Store.ValueOfAsync(SampleKey));
+        Assert.Equal(AdyenSamples.PspReference, harness.Store.Values[SampleKey]);
     }
 
     /// <summary>
@@ -110,7 +109,7 @@ public sealed class AdyenWebhookTests
 
         Assert.Equal((int)HttpStatusCode.OK, reply.Status);
         Assert.Equal("[accepted]", TextOf(reply));
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
         Assert.Equal(0, harness.Store.Writes);
     }
 
@@ -147,7 +146,7 @@ public sealed class AdyenWebhookTests
         var second = await DeliverAsync(harness, AdyenSamples.Notification(psp: "8816000000009999"));
 
         Assert.Equal((int)HttpStatusCode.OK, second.Status);
-        Assert.Equal(AdyenSamples.PspReference, await harness.Store.ValueOfAsync(SampleKey));
+        Assert.Equal(AdyenSamples.PspReference, harness.Store.Values[SampleKey]);
         Assert.Equal(writes, harness.Store.Writes);
         var entry = Assert.Single(harness.Logger.Entries);
         Assert.Equal(LogLevel.Warning, entry.Level);
@@ -193,7 +192,7 @@ public sealed class AdyenWebhookTests
             Assert.Equal("Invalid notification", TextOf(reply));
         }
 
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
         Assert.Equal(0, harness.Store.Writes);
         Assert.NotEmpty(harness.Logger.Entries);
         Assert.All(harness.Logger.Entries, entry => Assert.Equal(RefusedWarning, entry.Message));
@@ -225,7 +224,7 @@ public sealed class AdyenWebhookTests
 
         Assert.Equal((int)HttpStatusCode.BadRequest, reply.Status);
         Assert.Equal("Invalid notification", TextOf(reply));
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
         Assert.Equal(0, harness.Store.Writes);
     }
 
@@ -244,7 +243,7 @@ public sealed class AdyenWebhookTests
 
         Assert.Equal((int)HttpStatusCode.BadRequest, otherAccount.Status);
         Assert.Equal((int)HttpStatusCode.BadRequest, otherMode.Status);
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
     }
 
     /// <summary>
@@ -264,7 +263,7 @@ public sealed class AdyenWebhookTests
 
         Assert.Equal((int)HttpStatusCode.BadRequest, test.Status);
         Assert.Equal((int)HttpStatusCode.OK, live.Status);
-        Assert.Equal(AdyenSamples.PspReference, await harness.Store.ValueOfAsync(SampleKey));
+        Assert.Equal(AdyenSamples.PspReference, harness.Store.Values[SampleKey]);
     }
 
     /// <summary>
@@ -286,7 +285,7 @@ public sealed class AdyenWebhookTests
 
         Assert.Equal((int)HttpStatusCode.BadRequest, reply.Status);
         Assert.Equal("Webhook is not configured", TextOf(reply));
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
         var entry = Assert.Single(harness.Logger.Entries);
         Assert.Equal(LogLevel.Warning, entry.Level);
         Assert.Equal(
@@ -314,7 +313,7 @@ public sealed class AdyenWebhookTests
 
         Assert.Equal((int)HttpStatusCode.OK, reply.Status);
         Assert.Equal("[accepted]", TextOf(reply));
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
     }
 
     /// <summary>
@@ -334,7 +333,7 @@ public sealed class AdyenWebhookTests
         var reply = await DeliverAsync(harness, body);
 
         Assert.Equal((int)HttpStatusCode.BadRequest, reply.Status);
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
     }
 
     /// <summary>
@@ -358,7 +357,7 @@ public sealed class AdyenWebhookTests
         var reply = await DeliverAsync(harness, AdyenSamples.Envelope("false", OwnItem(1), bad));
 
         Assert.Equal((int)HttpStatusCode.BadRequest, reply.Status);
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
     }
 
     /// <summary>
@@ -372,8 +371,8 @@ public sealed class AdyenWebhookTests
 
         await DeliverAsync(harness, AdyenSamples.Envelope("false", OwnItem(1), OwnItem(2)));
 
-        Assert.Equal("psp-1", await harness.Store.ValueOfAsync(AdyenPaymentReferences.KeyFor("hostpanel-INV-1")));
-        Assert.Equal("psp-2", await harness.Store.ValueOfAsync(AdyenPaymentReferences.KeyFor("hostpanel-INV-2")));
+        Assert.Equal("psp-1", harness.Store.Values[AdyenPaymentReferences.KeyFor("hostpanel-INV-1")]);
+        Assert.Equal("psp-2", harness.Store.Values[AdyenPaymentReferences.KeyFor("hostpanel-INV-2")]);
     }
 
     /// <summary>
@@ -389,11 +388,11 @@ public sealed class AdyenWebhookTests
 
         var over = await DeliverAsync(harness, AdyenSamples.Envelope("false", overTheCap));
         Assert.Equal((int)HttpStatusCode.BadRequest, over.Status);
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
 
         var accepted = await DeliverAsync(harness, AdyenSamples.Envelope("false", atTheCap));
         Assert.Equal((int)HttpStatusCode.OK, accepted.Status);
-        Assert.Equal(AdyenWebhookEndpoint.MaxItems, (await harness.Store.KeysAsync()).Count);
+        Assert.Equal(AdyenWebhookEndpoint.MaxItems + 1, harness.Store.Values.Count);
     }
 
     /// <summary>
@@ -411,11 +410,11 @@ public sealed class AdyenWebhookTests
         var over = await DeliverAsync(harness, atTheBound + " ");
         Assert.Equal((int)HttpStatusCode.BadRequest, over.Status);
         Assert.Equal("Invalid notification", TextOf(over));
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
 
         var accepted = await DeliverAsync(harness, atTheBound);
         Assert.Equal((int)HttpStatusCode.OK, accepted.Status);
-        Assert.Equal(AdyenSamples.PspReference, await harness.Store.ValueOfAsync(SampleKey));
+        Assert.Equal(AdyenSamples.PspReference, harness.Store.Values[SampleKey]);
     }
 
     /// <summary>
@@ -427,42 +426,39 @@ public sealed class AdyenWebhookTests
     public async Task HandleAsync_TheStoreHoldsTheMostItRecords_AnswersServiceUnavailable()
     {
         var harness = new GatewayHarness();
-        for (var number = 0; number < AdyenPaymentReferenceStore.MaxRecorded; number++)
-        {
-            await harness.Store.SetAsync(
-                AdyenPaymentReferences.KeyFor("held-" + number), "psp-held", CancellationToken.None);
-        }
-
-        var keys = (await harness.Store.KeysAsync()).Count;
+        var now = harness.Clock.GetUtcNow().ToUnixTimeSeconds();
+        var index = string.Join(
+            '\n',
+            Enumerable.Range(0, AdyenPaymentReferenceStore.MaxRecorded)
+                .Select(n => $"{AdyenPaymentReferences.DigestOf("held-" + n)};{now}"));
+        await harness.Store.SetAsync("adyen:psp-index", index, CancellationToken.None);
+        var keys = harness.Store.Values.Count;
 
         var reply = await DeliverAsync(harness, AdyenSamples.Notification());
 
         Assert.Equal((int)HttpStatusCode.ServiceUnavailable, reply.Status);
         Assert.Equal("Try again later", TextOf(reply));
-        Assert.Equal(keys, (await harness.Store.KeysAsync()).Count);
+        Assert.Equal(keys, harness.Store.Values.Count);
         var entry = Assert.Single(harness.Logger.Entries);
         Assert.Equal(LogLevel.Warning, entry.Level);
         Assert.Equal("An Adyen authorisation could not be recorded because the plugin store is full", entry.Message);
     }
 
-    /// <summary>
-    /// When the host refuses the write because its own quota is used up, the refusal is not hidden: the delivery is not
-    /// acknowledged, so Adyen sends it again, and nothing is half recorded.
+    /// When the host refuses the write because its own quota is used up, the delivery is answered 503, so Adyen sends
+    /// it again, and nothing is half recorded.
+    /// 503, so Adyen sends it again, and nothing is half recorded.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_TheHostRefusesTheWrite_IsNotAcknowledged()
+    public async Task HandleAsync_TheHostRefusesTheWrite_AnswersServiceUnavailable()
     {
         var harness = new GatewayHarness();
-        for (var number = 0; number < PluginStoreLimits.MaxKeys; number++)
-        {
-            await harness.Store.SetAsync("other:" + number, "x", CancellationToken.None);
-        }
+        harness.Store.MaxKeys = 0;
 
-        await Assert.ThrowsAsync<PluginStoreQuotaException>(
-            () => DeliverAsync(harness, AdyenSamples.Notification()));
+        var reply = await DeliverAsync(harness, AdyenSamples.Notification());
 
-        Assert.Null(await harness.Store.ValueOfAsync(SampleKey));
+        Assert.Equal((int)HttpStatusCode.ServiceUnavailable, reply.Status);
+        Assert.Empty(harness.Store.Values);
     }
 
     /// <summary>
@@ -482,7 +478,7 @@ public sealed class AdyenWebhookTests
         Assert.Equal(PluginReplyKind.Problem, otherRoute.Kind);
         Assert.Equal((int)HttpStatusCode.NotFound, otherRoute.Status);
         Assert.Equal(PluginReplyKind.Problem, otherArea.Kind);
-        Assert.Empty(await harness.Store.KeysAsync());
+        Assert.Empty(harness.Store.Values);
     }
 
     /// <summary>

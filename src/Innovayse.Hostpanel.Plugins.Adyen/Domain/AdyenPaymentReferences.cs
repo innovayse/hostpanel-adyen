@@ -19,14 +19,13 @@ internal static class AdyenPaymentReferences
     public const int MaxReferenceLength = 80;
 
     /// <summary>
-    /// The prefix of every store key, which keeps this plugin's keys apart from any other use of its store and is what
-    /// the live entries are listed by.
+    /// The prefix of every store key, which keeps this plugin's keys apart from any other use of its store.
     /// </summary>
-    public const string KeyPrefix = "adyen:psp:";
+    private const string KeyPrefix = "adyen:psp:";
 
     /// <summary>
     /// How many hexadecimal digits of the digest a store key keeps: 128 bits, far more than the few hundred keys the
-    /// store holds need, and short enough for a key to stay well inside the host's limit.
+    /// store holds need, and short enough for the index of the keys to stay small.
     /// </summary>
     public const int DigestLength = 32;
 
@@ -82,6 +81,16 @@ internal static class AdyenPaymentReferences
         return AdyenDigests.Sha256Hex(merchantReference)[..DigestLength];
     }
 
+    /// <summary>
+    /// Tells whether a text is a digest made by <see cref="DigestOf"/>.
+    /// </summary>
+    /// <param name="text">The text, for example a part of a line of the index.</param>
+    /// <returns><see langword="true"/> for exactly <see cref="DigestLength"/> lower case hexadecimal digits.</returns>
+    public static bool IsDigest(string text)
+    {
+        return text.Length == DigestLength
+            && text.All(character => character is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+    }
 
     /// <summary>
     /// Builds the store key of the payment that was created with a merchant reference.
@@ -94,5 +103,15 @@ internal static class AdyenPaymentReferences
     public static string KeyFor(string merchantReference)
     {
         return KeyPrefix + DigestOf(merchantReference);
+    }
+
+    /// <summary>
+    /// Builds the store key that a digest from the index of recorded payments names.
+    /// </summary>
+    /// <param name="digest">A digest made by <see cref="DigestOf"/>.</param>
+    /// <returns>The key.</returns>
+    public static string KeyOfDigest(string digest)
+    {
+        return KeyPrefix + digest;
     }
 }

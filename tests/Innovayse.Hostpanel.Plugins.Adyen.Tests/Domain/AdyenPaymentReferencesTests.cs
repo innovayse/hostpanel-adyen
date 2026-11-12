@@ -108,15 +108,16 @@ public sealed class AdyenPaymentReferencesTests
     }
 
     /// <summary>
-    /// The digest that names an entry is 32 hexadecimal characters and ends the key of its reference.
+    /// The digest that names an entry is 32 hexadecimal characters, and the key of a digest is the key of its
+    /// reference.
     /// </summary>
     [Fact]
-    public void DigestOf_AReference_IsThirtyTwoHexCharactersAndEndsTheKey()
+    public void DigestOf_AReference_IsThirtyTwoHexCharactersAndNamesTheKey()
     {
         var digest = AdyenPaymentReferences.DigestOf("hostpanel-INV-1");
 
         Assert.Matches("^[0-9a-f]{32}$", digest);
-        Assert.Equal(AdyenPaymentReferences.KeyPrefix + digest, AdyenPaymentReferences.KeyFor("hostpanel-INV-1"));
+        Assert.Equal(AdyenPaymentReferences.KeyFor("hostpanel-INV-1"), AdyenPaymentReferences.KeyOfDigest(digest));
     }
 
     /// <summary>
@@ -126,5 +127,24 @@ public sealed class AdyenPaymentReferencesTests
     public void KeyFor_ABlankReference_IsRefused()
     {
         Assert.Throws<ArgumentException>(() => AdyenPaymentReferences.KeyFor(" "));
+    }
+
+    /// <summary>
+    /// Only a digest of exactly the right length in lower case hexadecimal is read as one, so a damaged line of the
+    /// index never names a key.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <param name="expected">Whether it is a digest.</param>
+    [Theory]
+    [InlineData("0123456789abcdef0123456789abcdef", true)]
+    [InlineData("0123456789ABCDEF0123456789ABCDEF", false)]
+    [InlineData("0123456789abcdef0123456789abcde", false)]
+    [InlineData("0123456789abcdef0123456789abcdef0", false)]
+    [InlineData("0123456789abcdef0123456789abcdeg", false)]
+    [InlineData("", false)]
+    public void IsDigest_AText_IsADigestOnlyWhenItIsExactlyOne(string text, bool expected)
+    {
+        Assert.Equal(expected, AdyenPaymentReferences.IsDigest(text));
+        Assert.True(AdyenPaymentReferences.IsDigest(AdyenPaymentReferences.DigestOf("hostpanel-INV-1")));
     }
 }

@@ -94,7 +94,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         _logger = logger;
         _http = httpClient;
         _clock = clock;
-        _references = new AdyenPaymentReferenceStore(store);
+        _references = new AdyenPaymentReferenceStore(store, clock);
     }
 
     /// <inheritdoc/>
