@@ -1,11 +1,11 @@
-using System.Text.Json.Nodes;
 using Hostpanel.Sdk.Plugins.Payment;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
+using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Dtos;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Infrastructure;
 
 /// <summary>
-/// Builds the JSON bodies this plugin sends to Adyen.
+/// Builds the typed bodies this plugin sends to Adyen.
 /// </summary>
 internal static class AdyenRequests
 {
@@ -13,51 +13,6 @@ internal static class AdyenRequests
     /// The longest description Adyen shows on the payment page.
     /// </summary>
     private const int MaxDescriptionLength = 280;
-
-    /// <summary>
-    /// The member that holds the amount object in a request body.
-    /// </summary>
-    private const string AmountKey = "amount";
-
-    /// <summary>
-    /// The member that names the merchant account in a request body.
-    /// </summary>
-    private const string MerchantAccountKey = "merchantAccount";
-
-    /// <summary>
-    /// The member that holds the merchant reference of a link, or the reference of a refund.
-    /// </summary>
-    private const string ReferenceKey = "reference";
-
-    /// <summary>
-    /// The member that holds the address the payer is sent back to.
-    /// </summary>
-    private const string ReturnUrlKey = "returnUrl";
-
-    /// <summary>
-    /// The member that holds the text shown on the payment page.
-    /// </summary>
-    private const string DescriptionKey = "description";
-
-    /// <summary>
-    /// The member that holds the language of the payment page.
-    /// </summary>
-    private const string ShopperLocaleKey = "shopperLocale";
-
-    /// <summary>
-    /// The member of an amount object that holds the alphabetic currency code.
-    /// </summary>
-    private const string CurrencyKey = "currency";
-
-    /// <summary>
-    /// The member of an amount object that holds the amount in minor units.
-    /// </summary>
-    private const string ValueKey = "value";
-
-    /// <summary>
-    /// The member that holds the new status of a payment link.
-    /// </summary>
-    private const string StatusKey = "status";
 
     /// <summary>
     /// Builds the create-link body: one payment link on Adyen's own payment page, with the payer offered a button back
@@ -68,33 +23,26 @@ internal static class AdyenRequests
     /// <param name="reference">The merchant reference of the link.</param>
     /// <param name="currency">The currency of the amount.</param>
     /// <param name="merchantAccount">The merchant account the payment is made for.</param>
-    /// <returns>The JSON body.</returns>
-    public static string CreatePaymentLink(
+    /// <returns>The body.</returns>
+    public static AdyenCreateLinkWire CreatePaymentLink(
         PaymentInstruction instruction, string reference, AdyenCurrency currency, string merchantAccount)
     {
-        var body = new JsonObject
-        {
-            [AmountKey] = Money(currency, instruction.AmountMinor),
-            [MerchantAccountKey] = merchantAccount,
-            [ReferenceKey] = reference,
-            [ReturnUrlKey] = instruction.ReturnUrl,
-            [DescriptionKey] = Description(instruction),
-        };
-        if (AdyenLocales.Resolve(instruction.Language) is { } locale)
-        {
-            body[ShopperLocaleKey] = locale;
-        }
-
-        return body.ToJsonString();
+        return new AdyenCreateLinkWire(
+            AdyenAmountWire.Of(currency.Alpha, instruction.AmountMinor),
+            merchantAccount,
+            reference,
+            instruction.ReturnUrl,
+            Description(instruction),
+            AdyenLocales.Resolve(instruction.Language));
     }
 
     /// <summary>
     /// Builds the body that expires a payment link.
     /// </summary>
-    /// <returns>The JSON body.</returns>
-    public static string ExpirePaymentLink()
+    /// <returns>The body.</returns>
+    public static AdyenExpireLinkWire ExpirePaymentLink()
     {
-        return new JsonObject { [StatusKey] = AdyenWire.ExpiredWord }.ToJsonString();
+        return new AdyenExpireLinkWire(AdyenWire.ExpiredWord);
     }
 
     /// <summary>
@@ -106,35 +54,12 @@ internal static class AdyenRequests
     /// <param name="hostRefundId">
     /// The host's refund id, kept at Adyen as the refund's reference; <see langword="null"/> to send none.
     /// </param>
-    /// <returns>The JSON body.</returns>
-    public static string Refund(AdyenCurrency currency, long amountMinor, string merchantAccount, string? hostRefundId)
+    /// <returns>The body.</returns>
+    public static AdyenCreateRefundWire Refund(
+        AdyenCurrency currency, long amountMinor, string merchantAccount, string? hostRefundId)
     {
-        var body = new JsonObject
-        {
-            [AmountKey] = Money(currency, amountMinor),
-            [MerchantAccountKey] = merchantAccount,
-        };
-        if (hostRefundId is not null)
-        {
-            body[ReferenceKey] = hostRefundId;
-        }
-
-        return body.ToJsonString();
-    }
-
-    /// <summary>
-    /// Builds an Adyen amount object: the currency and the amount as a whole number of minor units.
-    /// </summary>
-    /// <param name="currency">The currency.</param>
-    /// <param name="amountMinor">The amount in minor units.</param>
-    /// <returns>The JSON object.</returns>
-    private static JsonObject Money(AdyenCurrency currency, long amountMinor)
-    {
-        return new JsonObject
-        {
-            [CurrencyKey] = currency.Alpha,
-            [ValueKey] = amountMinor,
-        };
+        return new AdyenCreateRefundWire(
+            AdyenAmountWire.Of(currency.Alpha, amountMinor), merchantAccount, hostRefundId);
     }
 
     /// <summary>

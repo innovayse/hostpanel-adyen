@@ -47,7 +47,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
 
     /// <summary>
     /// The clock a payment's age is measured with, to tell a payment whose reference has aged out of the store from one
-    /// whose reference never arrived.
+    /// whose reference never arrived. It is also the clock the timeout of every call to Adyen runs on.
     /// </summary>
     private readonly TimeProvider _clock;
 
@@ -80,7 +80,9 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     /// <param name="logger">Structured logger.</param>
     /// <param name="httpClient">HTTP client used for Adyen calls.</param>
     /// <param name="store">The plugin's own store.</param>
-    /// <param name="clock">The clock the age of a recorded payment reference is measured with.</param>
+    /// <param name="clock">
+    /// The clock the age of a recorded payment reference is measured with and the call timeout runs on.
+    /// </param>
     internal AdyenPaymentGateway(
         IConfiguration configuration,
         ILogger<AdyenPaymentGateway> logger,
@@ -549,7 +551,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         }
 
         var options = new AdyenClientOptions(mode, apiKey, merchantAccount, liveUrlPrefix);
-        return new AdyenApiClient(_http, options, _logger);
+        return new AdyenApiClient(_http, options, _logger, _clock);
     }
 
     /// <summary>

@@ -47,11 +47,6 @@ internal sealed class AdyenApiClient : IAdyenApi
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// How the JSON answers of Adyen are read: property names are given on the wire records.
-    /// </summary>
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
-
-    /// <summary>
     /// HTTP client used for every call to Adyen.
     /// </summary>
     private readonly HttpClient _http;
@@ -78,18 +73,25 @@ internal sealed class AdyenApiClient : IAdyenApi
     private readonly ILogger _logger;
 
     /// <summary>
+    /// The clock the timeout of every call runs on, so a test can drive it.
+    /// </summary>
+    private readonly TimeProvider _clock;
+
+    /// <summary>
     /// Initializes the client.
     /// </summary>
     /// <param name="http">HTTP client used for every call.</param>
     /// <param name="options">The environment, key and merchant account to call with.</param>
     /// <param name="logger">Structured logger.</param>
-    public AdyenApiClient(HttpClient http, AdyenClientOptions options, ILogger logger)
+    /// <param name="clock">The clock the timeout of every call runs on.</param>
+    public AdyenApiClient(HttpClient http, AdyenClientOptions options, ILogger logger, TimeProvider clock)
     {
         _http = http;
         _options = options;
         _baseAddress = AdyenEndpoints.BaseAddress(options);
         _expectedHost = new Uri(_baseAddress).Host;
         _logger = logger;
+        _clock = clock;
     }
 
     /// <inheritdoc/>
@@ -97,7 +99,8 @@ internal sealed class AdyenApiClient : IAdyenApi
     public async Task<AdyenPaymentLink> CreatePaymentLinkAsync(
         PaymentInstruction instruction, string reference, AdyenCurrency currency, CancellationToken ct)
     {
-        var body = AdyenRequests.CreatePaymentLink(instruction, reference, currency, _options.MerchantAccount);
+        var body = JsonSerializer.Serialize(
+            AdyenRequests.CreatePaymentLink(instruction, reference, currency, _options.MerchantAccount));
         var text = await SendAsync(
             HttpMethod.Post,
             AdyenEndpoints.PaymentLinks,
@@ -125,7 +128,7 @@ internal sealed class AdyenApiClient : IAdyenApi
             HttpMethod.Patch,
             AdyenEndpoints.PaymentLink(linkId),
             AdyenOperation.ExpirePaymentLink,
-            AdyenRequests.ExpirePaymentLink(),
+            JsonSerializer.Serialize(AdyenRequests.ExpirePaymentLink()),
             null,
             ct);
         return Read<AdyenPaymentLinkWire>(text, AdyenOperation.ExpirePaymentLink).ToDomain();
@@ -141,7 +144,8 @@ internal sealed class AdyenApiClient : IAdyenApi
         string idempotencyKey,
         CancellationToken ct)
     {
-        var body = AdyenRequests.Refund(currency, amountMinor, _options.MerchantAccount, hostRefundId);
+        var body = JsonSerializer.Serialize(
+            AdyenRequests.Refund(currency, amountMinor, _options.MerchantAccount, hostRefundId));
         var text = await SendAsync(
             HttpMethod.Post,
             AdyenEndpoints.Refunds(paymentReference),
@@ -202,12 +206,13 @@ internal sealed class AdyenApiClient : IAdyenApi
     {
         try
         {
-            return JsonSerializer.Deserialize<T>(text, JsonOptions)
+            return JsonSerializer.Deserialize<T>(text)
                 ?? throw new AdyenApiException(operation, AdyenFailureKind.UnreadableAnswer);
         }
-        catch (JsonException ex)
+        catch (JsonException)
         {
-            throw new AdyenApiException(operation, AdyenFailureKind.UnreadableAnswer, innerException: ex);
+            // The parser's message can quote the body, so the cause is not carried.
+            throw new AdyenApiException(operation, AdyenFailureKind.UnreadableAnswer);
         }
     }
 
@@ -248,8 +253,8 @@ internal sealed class AdyenApiClient : IAdyenApi
             request.Content = new StringContent(jsonBody, Encoding.UTF8, MediaTypeNames.Application.Json);
         }
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(RequestTimeout);
+        using var timer = new CancellationTokenSource(RequestTimeout, _clock);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token);
         try
         {
             // The headers only: with the default the client reads the whole body into memory before it returns, which
@@ -265,16 +270,18 @@ internal sealed class AdyenApiClient : IAdyenApi
 
             throw Failure(operation, response.StatusCode, text);
         }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             // Only the timeout fired: the caller did not cancel.
             _logger.LogWarning("Adyen {Operation} timed out", operation);
-            throw new AdyenApiException(operation, AdyenFailureKind.Timeout, innerException: ex);
+            throw new AdyenApiException(operation, AdyenFailureKind.Timeout);
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
+            // An IOException is a body that broke after its headers arrived. The cause is named by type only: its
+            // text can quote what was sent or received.
             _logger.LogWarning("Adyen {Operation} could not reach Adyen: {Reason}", operation, ex.GetType().Name);
-            throw new AdyenApiException(operation, AdyenFailureKind.ConnectionFailed, innerException: ex);
+            throw new AdyenApiException(operation, AdyenFailureKind.ConnectionFailed);
         }
     }
 
@@ -324,7 +331,7 @@ internal sealed class AdyenApiClient : IAdyenApi
         string? errorCode = null;
         try
         {
-            errorCode = AdyenErrorCodes.Read(JsonSerializer.Deserialize<AdyenErrorWire>(text, JsonOptions)?.ErrorCode);
+            errorCode = AdyenErrorCodes.Read(JsonSerializer.Deserialize<AdyenErrorWire>(text)?.ErrorCode);
         }
         catch (JsonException)
         {
@@ -333,6 +340,25 @@ internal sealed class AdyenApiClient : IAdyenApi
 
         _logger.LogWarning(
             "Adyen {Operation} answered HTTP {Status} {ErrorCode}", operation, (int)httpStatus, errorCode);
-        return new AdyenApiException(operation, AdyenFailureKind.HttpStatus, httpStatus, errorCode);
+        return new AdyenApiException(operation, FailureKindOf(httpStatus), httpStatus, errorCode);
+    }
+
+    /// <summary>
+    /// Tells which kind of failure a failure status is, so a caller can tell a call worth repeating later from one
+    /// that is refused.
+    /// </summary>
+    /// <param name="httpStatus">The failure status.</param>
+    /// <returns>
+    /// <see cref="AdyenFailureKind.RateLimited"/> for 429, <see cref="AdyenFailureKind.ServerError"/> for 500 and
+    /// above, else <see cref="AdyenFailureKind.HttpStatus"/>.
+    /// </returns>
+    private static AdyenFailureKind FailureKindOf(HttpStatusCode httpStatus)
+    {
+        return httpStatus switch
+        {
+            HttpStatusCode.TooManyRequests => AdyenFailureKind.RateLimited,
+            >= HttpStatusCode.InternalServerError => AdyenFailureKind.ServerError,
+            _ => AdyenFailureKind.HttpStatus,
+        };
     }
 }

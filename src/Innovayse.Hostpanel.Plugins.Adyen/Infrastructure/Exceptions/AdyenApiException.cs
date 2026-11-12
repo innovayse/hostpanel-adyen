@@ -6,7 +6,8 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Exceptions;
 /// <summary>
 /// A call to Adyen failed: Adyen refused it, answered with something unusable, or did not answer. The message names the
 /// operation, the failure kind, the HTTP status and Adyen's error code, and nothing else: no response message, no
-/// credential and no payer data.
+/// credential and no payer data. It never carries an inner exception either: the text of a transport or parser failure
+/// can repeat what was sent or received, so the cause is logged by type only and dropped.
 /// </summary>
 internal sealed class AdyenApiException : Exception
 {
@@ -20,14 +21,12 @@ internal sealed class AdyenApiException : Exception
     /// answer that could not be used).
     /// </param>
     /// <param name="errorCode">Adyen's error code, or <see langword="null"/> when it gave none.</param>
-    /// <param name="innerException">The exception that caused the failure, if any.</param>
     public AdyenApiException(
         AdyenOperation operation,
         AdyenFailureKind kind,
         HttpStatusCode? httpStatus = null,
-        string? errorCode = null,
-        Exception? innerException = null)
-        : base(BuildMessage(operation, kind, httpStatus, errorCode), innerException)
+        string? errorCode = null)
+        : base(BuildMessage(operation, kind, httpStatus, errorCode))
     {
         Kind = kind;
         HttpStatus = httpStatus;

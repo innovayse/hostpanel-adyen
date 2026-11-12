@@ -364,15 +364,16 @@ public sealed class AdyenGetStatusTests
     /// again.
     /// </summary>
     /// <param name="status">The HTTP status.</param>
+    /// <param name="kind">The name of the failure kind the status is told apart as.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Theory]
-    [InlineData(HttpStatusCode.Unauthorized)]
-    [InlineData(HttpStatusCode.Forbidden)]
-    [InlineData(HttpStatusCode.UnprocessableEntity)]
-    [InlineData(HttpStatusCode.TooManyRequests)]
-    [InlineData(HttpStatusCode.InternalServerError)]
-    [InlineData(HttpStatusCode.ServiceUnavailable)]
-    public async Task GetStatusAsync_AnyOtherFailureStatus_IsRaised(HttpStatusCode status)
+    [InlineData(HttpStatusCode.Unauthorized, nameof(AdyenFailureKind.HttpStatus))]
+    [InlineData(HttpStatusCode.Forbidden, nameof(AdyenFailureKind.HttpStatus))]
+    [InlineData(HttpStatusCode.UnprocessableEntity, nameof(AdyenFailureKind.HttpStatus))]
+    [InlineData(HttpStatusCode.TooManyRequests, nameof(AdyenFailureKind.RateLimited))]
+    [InlineData(HttpStatusCode.InternalServerError, nameof(AdyenFailureKind.ServerError))]
+    [InlineData(HttpStatusCode.ServiceUnavailable, nameof(AdyenFailureKind.ServerError))]
+    public async Task GetStatusAsync_AnyOtherFailureStatus_IsRaised(HttpStatusCode status, string kind)
     {
         var harness = new GatewayHarness();
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, status, AdyenSamples.Error());
@@ -380,7 +381,7 @@ public sealed class AdyenGetStatusTests
         var error = await Assert.ThrowsAsync<AdyenApiException>(() => ReadAsync(harness));
 
         Assert.Equal(status, error.HttpStatus);
-        Assert.Equal(AdyenFailureKind.HttpStatus, error.Kind);
+        Assert.Equal(kind, error.Kind.ToString());
     }
 
     /// <summary>

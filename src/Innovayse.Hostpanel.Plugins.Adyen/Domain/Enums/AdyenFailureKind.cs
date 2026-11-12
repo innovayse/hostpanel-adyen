@@ -72,7 +72,7 @@ internal enum AdyenFailureKind
     ConnectionFailed = 13,
 
     /// <summary>
-    /// Adyen answered with a failure status.
+    /// Adyen answered with a failure status other than a rate limit or a server failure.
     /// </summary>
     HttpStatus = 14,
 
@@ -106,4 +106,14 @@ internal enum AdyenFailureKind
     /// cannot be made from here.
     /// </summary>
     PaymentReferenceExpired = 20,
+
+    /// <summary>
+    /// Adyen answered that too many calls were made (HTTP 429), so the call can be repeated later.
+    /// </summary>
+    RateLimited = 21,
+
+    /// <summary>
+    /// Adyen answered with a server failure status (HTTP 500 and above), so the call can be repeated later.
+    /// </summary>
+    ServerError = 22,
 }

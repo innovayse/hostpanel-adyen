@@ -353,4 +353,50 @@ public sealed class AdyenPaymentReferenceStoreTests
         Assert.Contains(kept, new[] { "psp-A", "psp-B" });
         Assert.Single(_store.Values[IndexKey].Split('\n'));
     }
+
+    /// <summary>
+    /// When more entries have aged out than one recording may remove, it removes the cap and the next recordings
+    /// continue until none is left.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RecordAsync_MoreAgedEntriesThanTheCap_RemovesTheCapAndLaterRecordingsContinue()
+    {
+        const int surplus = 10;
+        var references = Create();
+        for (var number = 0; number < AdyenPaymentReferenceStore.MaxRemovalsPerRecording + surplus; number++)
+        {
+            await references.RecordAsync(ReferenceOf(number), "psp", CancellationToken.None);
+        }
+
+        _clock.Advance(AdyenPaymentReferenceStore.Retention);
+        var before = _store.Operations.Count;
+        await references.RecordAsync(ReferenceOf(1000), "psp-new", CancellationToken.None);
+
+        Assert.Equal(AdyenPaymentReferenceStore.MaxRemovalsPerRecording, RemovalsSince(before));
+        Assert.Equal(surplus + 2, _store.Values.Count);
+        Assert.Null(await references.FindAsync(ReferenceOf(0), CancellationToken.None));
+        Assert.Equal(
+            "psp",
+            await references.FindAsync(
+                ReferenceOf(AdyenPaymentReferenceStore.MaxRemovalsPerRecording), CancellationToken.None));
+
+        before = _store.Operations.Count;
+        await references.RecordAsync(ReferenceOf(1001), "psp-newer", CancellationToken.None);
+
+        Assert.Equal(surplus, RemovalsSince(before));
+        Assert.Equal(3, _store.Values.Count);
+        Assert.Equal("psp-new", await references.FindAsync(ReferenceOf(1000), CancellationToken.None));
+        Assert.Equal("psp-newer", await references.FindAsync(ReferenceOf(1001), CancellationToken.None));
+    }
+
+    /// <summary>
+    /// Counts the removals the store has seen since a point in its history.
+    /// </summary>
+    /// <param name="operationsBefore">How many operations the store had seen at that point.</param>
+    /// <returns>The number of removals since.</returns>
+    private int RemovalsSince(int operationsBefore)
+    {
+        return _store.Operations.Skip(operationsBefore).Count(o => o.StartsWith("remove ", StringComparison.Ordinal));
+    }
 }

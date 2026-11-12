@@ -50,6 +50,16 @@ internal sealed class FakeHttpMessageHandler : HttpMessageHandler
     }
 
     /// <summary>
+    /// Sets up a route that is never answered: the request waits until it is cancelled.
+    /// </summary>
+    /// <param name="method">The HTTP method of the route.</param>
+    /// <param name="path">The absolute path of the route, without the query.</param>
+    public void Hang(HttpMethod method, string path)
+    {
+        Enqueue(method, path, new FakeReply(HttpStatusCode.OK, string.Empty, Hangs: true));
+    }
+
+    /// <summary>
     /// Sets up a route whose answer says it came from another address, as after a redirect.
     /// </summary>
     /// <param name="method">The HTTP method of the route.</param>
@@ -148,6 +158,11 @@ internal sealed class FakeHttpMessageHandler : HttpMessageHandler
         if (reply.Failure is not null)
         {
             throw reply.Failure;
+        }
+
+        if (reply.Hangs)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         }
 
         var answerFrom = reply.WithoutAddress ? null : new HttpRequestMessage(request.Method, reply.FinalUri ?? uri);

@@ -8,6 +8,7 @@ using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Configuration;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Exceptions;
 using Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Infrastructure;
 
@@ -52,14 +53,15 @@ public sealed class AdyenApiClientTests
     /// <summary>
     /// Builds a client for test mode over a handler.
     /// </summary>
-    /// <param name="handler">The handler; the one of the test when <see langword="null"/>.</param>
+    /// <param name="time">The clock the timeout runs on; the system clock when <see langword="null"/>.</param>
     /// <returns>The client.</returns>
-    private AdyenApiClient TestClient(FakeHttpMessageHandler? handler = null)
+    private AdyenApiClient TestClient(TimeProvider? time = null)
     {
         return new AdyenApiClient(
-            new HttpClient(handler ?? _handler),
+            new HttpClient(_handler),
             new AdyenClientOptions(AdyenMode.Test, GatewayHarness.TestApiKey, GatewayHarness.TestMerchantAccount, null),
-            _logger);
+            _logger,
+            time ?? TimeProvider.System);
     }
 
     /// <summary>
@@ -73,7 +75,7 @@ public sealed class AdyenApiClientTests
             GatewayHarness.LiveApiKey,
             GatewayHarness.LiveMerchantAccount,
             GatewayHarness.LiveUrlPrefix);
-        return new AdyenApiClient(new HttpClient(_handler), options, _logger);
+        return new AdyenApiClient(new HttpClient(_handler), options, _logger, TimeProvider.System);
     }
 
     /// <summary>
@@ -245,6 +247,28 @@ public sealed class AdyenApiClientTests
         Assert.Equal(AdyenSamples.RefundReference, refund.Id);
         Assert.Equal(AdyenSamples.PspReference, refund.PaymentId);
         Assert.Equal("received", refund.Status);
+    }
+
+    /// <summary>
+    /// The bodies are written exactly as the typed records are declared: the documented names, the amount as a whole
+    /// number, and no member for a value that is not there.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Requests_TheExpireAndRefundBodies_AreWrittenExactly()
+    {
+        _handler.Reply(HttpMethod.Patch, AdyenSamples.TestLinkPath, HttpStatusCode.OK, AdyenSamples.Link("expired"));
+        _handler.Reply(HttpMethod.Post, AdyenSamples.TestRefundsPath, HttpStatusCode.Created, AdyenSamples.Refund());
+        var client = TestClient();
+
+        await client.ExpirePaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None);
+        await client.CreateRefundAsync(AdyenSamples.PspReference, Euro, 500, null, "key-1", CancellationToken.None);
+
+        Assert.Equal("{\"status\":\"expired\"}", _handler.Requests[0].Body);
+        Assert.Equal(
+            "{\"amount\":{\"currency\":\"EUR\",\"value\":500},\"merchantAccount\":\""
+            + GatewayHarness.TestMerchantAccount + "\"}",
+            _handler.Requests[1].Body);
     }
 
     /// <summary>
@@ -588,5 +612,181 @@ public sealed class AdyenApiClientTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, cancelled.Token));
+    }
+
+    /// <summary>
+    /// A body that breaks after the headers arrived is a connection failure without a status, and nothing of the
+    /// exception that broke it is kept.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_TheBodyBreaksMidStream_IsAConnectionFailureThatKeepsNoCause()
+    {
+        _handler.ReplyWithContent(
+            HttpMethod.Get,
+            AdyenSamples.TestLinkPath,
+            HttpStatusCode.OK,
+            new StreamContent(new FailingReadStream()));
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.ConnectionFailed, error.Kind);
+        Assert.Null(error.HttpStatus);
+        Assert.Null(error.InnerException);
+        Assert.DoesNotContain(FailingReadStream.Detail, error.ToString(), StringComparison.Ordinal);
+        Assert.All(
+            _logger.Entries,
+            entry => Assert.DoesNotContain(FailingReadStream.Detail, entry.Message, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A call Adyen leaves unanswered for thirty seconds on the client's clock is a timeout, and one second less is
+    /// still waiting.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_NoAnswerForThirtySecondsOnTheClock_IsATimeout()
+    {
+        _handler.Hang(HttpMethod.Get, AdyenSamples.TestLinkPath);
+        var time = new FakeTimeProvider();
+        var pending = TestClient(time).GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None);
+
+        time.Advance(TimeSpan.FromSeconds(29));
+        Assert.False(pending.IsCompleted);
+        time.Advance(TimeSpan.FromSeconds(1));
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(() => pending);
+        Assert.Equal(AdyenFailureKind.Timeout, error.Kind);
+        Assert.Null(error.HttpStatus);
+        Assert.Null(error.InnerException);
+    }
+
+    /// <summary>
+    /// A caller that cancels while the call hangs gets a cancellation, not a timeout.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_TheCallerCancelsWhileWaiting_StaysACancellation()
+    {
+        _handler.Hang(HttpMethod.Get, AdyenSamples.TestLinkPath);
+        using var cancel = new CancellationTokenSource();
+        var pending = TestClient(new FakeTimeProvider()).GetPaymentLinkAsync(AdyenSamples.LinkId, cancel.Token);
+
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+    }
+
+    /// <summary>
+    /// A failure carries no inner exception, whatever failed: the text of a transport failure can repeat what was sent
+    /// or received.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_ATransportFailureWithDetail_KeepsNoInnerText()
+    {
+        const string detail = "SECRET-TRANSPORT-DETAIL";
+        _handler.Fail(HttpMethod.Get, AdyenSamples.TestLinkPath, new HttpRequestException(detail));
+        _handler.Fail(HttpMethod.Get, AdyenSamples.TestLinkPath, new TaskCanceledException(detail));
+        var client = TestClient();
+
+        var refused = await Assert.ThrowsAsync<AdyenApiException>(
+            () => client.GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+        var timedOut = await Assert.ThrowsAsync<AdyenApiException>(
+            () => client.GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.ConnectionFailed, refused.Kind);
+        Assert.Equal(AdyenFailureKind.Timeout, timedOut.Kind);
+        Assert.All(
+            new[] { refused, timedOut },
+            error =>
+            {
+                Assert.Null(error.InnerException);
+                Assert.DoesNotContain(detail, error.ToString(), StringComparison.Ordinal);
+            });
+    }
+
+    /// <summary>
+    /// A body that is not JSON is an unreadable answer that keeps neither the parser's exception nor the body.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_ABodyThatIsNotJson_KeepsNoInnerText()
+    {
+        const string detail = "SECRET-BODY-DETAIL";
+        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, "{\"id\": " + detail + "}");
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.UnreadableAnswer, error.Kind);
+        Assert.Null(error.InnerException);
+        Assert.DoesNotContain(detail, error.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A member written in another case than the documented one is not read: the names are pinned, not matched
+    /// loosely.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentLinkAsync_AMemberInAnotherCase_IsNotRead()
+    {
+        var link = AdyenSamples.Link().Replace("\"id\"", "\"ID\"", StringComparison.Ordinal);
+        Assert.Contains("\"ID\"", link, StringComparison.Ordinal);
+        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, link);
+
+        var read = await TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None);
+
+        Assert.Null(read.Id);
+    }
+
+    /// <summary>
+    /// A status that asks the caller to slow down or that Adyen could not serve is told apart from a refusal, with the
+    /// status and the code in the message.
+    /// </summary>
+    /// <param name="status">The HTTP status of the failure.</param>
+    /// <param name="kind">The name of the failure kind expected.</param>
+    /// <param name="message">The message expected.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData(
+        HttpStatusCode.TooManyRequests,
+        nameof(AdyenFailureKind.RateLimited),
+        "Adyen GetPaymentLink failed: RateLimited, HTTP 429, error code 905.")]
+    [InlineData(
+        HttpStatusCode.InternalServerError,
+        nameof(AdyenFailureKind.ServerError),
+        "Adyen GetPaymentLink failed: ServerError, HTTP 500, error code 905.")]
+    [InlineData(
+        HttpStatusCode.ServiceUnavailable,
+        nameof(AdyenFailureKind.ServerError),
+        "Adyen GetPaymentLink failed: ServerError, HTTP 503, error code 905.")]
+    [InlineData(
+        HttpStatusCode.NotFound,
+        nameof(AdyenFailureKind.HttpStatus),
+        "Adyen GetPaymentLink failed: HttpStatus, HTTP 404, error code 905.")]
+    public async Task GetPaymentLinkAsync_ARateLimitAndAServerFailure_AreToldApartFromARefusal(
+        HttpStatusCode status, string kind, string message)
+    {
+        _handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, status, AdyenSamples.Error("905"));
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(kind, error.Kind.ToString());
+        Assert.Equal(status, error.HttpStatus);
+        Assert.Equal(message, error.Message);
+    }
+
+    /// <summary>
+    /// The new failure kinds take the next values, after the ones already in use.
+    /// </summary>
+    [Fact]
+    public void AdyenFailureKind_TheRateLimitAndTheServerFailure_TakeTheNextValues()
+    {
+        Assert.Equal(21, (int)AdyenFailureKind.RateLimited);
+        Assert.Equal(22, (int)AdyenFailureKind.ServerError);
     }
 }

@@ -16,6 +16,17 @@ internal sealed record AdyenAmountWire(
     [property: JsonPropertyName("value")] JsonElement? Value)
 {
     /// <summary>
+    /// Builds the amount of a request.
+    /// </summary>
+    /// <param name="currency">The alphabetic ISO 4217 currency code.</param>
+    /// <param name="amountMinor">The amount in minor units.</param>
+    /// <returns>The amount, written as a whole number.</returns>
+    public static AdyenAmountWire Of(string currency, long amountMinor)
+    {
+        return new AdyenAmountWire(currency, JsonSerializer.SerializeToElement(amountMinor));
+    }
+
+    /// <summary>
     /// Reads the value as minor units, exactly.
     /// </summary>
     /// <returns>

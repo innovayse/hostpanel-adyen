@@ -22,10 +22,14 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
 /// <param name="WithoutAddress">
 /// <see langword="true"/> for an answer that does not say which address it came from.
 /// </param>
+/// <param name="Hangs">
+/// <see langword="true"/> for a request that is never answered and ends only when it is cancelled.
+/// </param>
 internal sealed record FakeReply(
     HttpStatusCode Status,
     string Body,
     Exception? Failure = null,
     Uri? FinalUri = null,
     HttpContent? Content = null,
-    bool WithoutAddress = false);
+    bool WithoutAddress = false,
+    bool Hangs = false);

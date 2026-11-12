@@ -11,7 +11,8 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 /// merchant reference, so the plugin has to keep the one its webhook receives. The host caps a plugin's store at a
 /// fixed number of keys and a write beyond the cap fails, and the store has no listing and no expiry, so the plugin
 /// bounds what it keeps: one key per payment, found by a digest of the merchant reference, an index of those digests
-/// with the time each was recorded, an entry removed when it is older than <see cref="Retention"/>, and no more than
+/// with the time each was recorded, an entry removed when it is older than <see cref="Retention"/> (at most
+/// <see cref="MaxRemovalsPerRecording"/> per recording, the rest by later ones), and no more than
 /// <see cref="MaxRecorded"/> entries at a time. That is a throughput of <see cref="MaxRecorded"/> payments per
 /// <see cref="Retention"/> on average; a busier merchant fills the store and has the webhook answered 503.
 /// </summary>
@@ -44,6 +45,13 @@ internal sealed class AdyenPaymentReferenceStore
     /// reference from Adyen's Customer Area, which the plugin cannot take.
     /// </summary>
     public static readonly TimeSpan Retention = TimeSpan.FromDays(120);
+
+    /// <summary>
+    /// The most aged entries one recording removes. Each removal is a call to the store inside the single writer, so a
+    /// burst of entries that age out together is cleared over several recordings instead of holding up one webhook
+    /// delivery; an aged entry that is left is removed by a later recording.
+    /// </summary>
+    public const int MaxRemovalsPerRecording = 50;
 
     /// <summary>
     /// The store key of the index of recorded payments.
@@ -237,22 +245,25 @@ internal sealed class AdyenPaymentReferenceStore
     }
 
     /// <summary>
-    /// Removes the entries older than <see cref="Retention"/>. The entry goes before the index stops naming it, so a
-    /// failure in between leaves a line that names nothing, never an entry that nothing names.
+    /// Removes the entries older than <see cref="Retention"/>, at most <see cref="MaxRemovalsPerRecording"/> of them.
+    /// The entry goes before the index stops naming it, so a failure in between leaves a line that names nothing, never
+    /// an entry that nothing names. An aged entry beyond the cap stays listed and goes with a later recording.
     /// </summary>
-    /// <param name="entries">The entries of the index.</param>
+    /// <param name="entries">The entries of the index, oldest first.</param>
     /// <param name="now">The current time in seconds since the epoch.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The entries that are young enough to stay.</returns>
+    /// <returns>The entries that stay: the young ones and the aged ones left for a later recording.</returns>
     private async Task<List<(string Digest, long Seconds)>> RemoveAgedEntriesAsync(
         List<(string Digest, long Seconds)> entries, long now, CancellationToken ct)
     {
         var kept = new List<(string Digest, long Seconds)>();
+        var removed = 0;
         foreach (var entry in entries)
         {
-            if (now - entry.Seconds >= (long)Retention.TotalSeconds)
+            if (removed < MaxRemovalsPerRecording && now - entry.Seconds >= (long)Retention.TotalSeconds)
             {
                 await _store.RemoveAsync(AdyenPaymentReferences.KeyOfDigest(entry.Digest), ct);
+                removed++;
             }
             else
             {
