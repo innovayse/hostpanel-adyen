@@ -4,16 +4,22 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the plugin follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.1]
 
 ### Changed
 
+- Built against `Hostpanel.Sdk` 3.7.0 (the pin moved from 3.5.0).
+- The API client uses the SDK `PluginHttp` for the bounded call, the bounded read of the body and the check of the host
+  that answered, and no longer keeps its own copies. A refused or dropped connection, a body over 1 MiB, a call past its
+  deadline and an answer from another host arrive as a `PluginHttpException` and are mapped to the plugin's own failure
+  kinds in one place. The warning for such a failure now names the fault instead of the exception type. The tests drop
+  those of the removed helpers and add `PluginHttpContract.AssertRedirectIsNotFollowedAsync`.
+- On a store with the advanced capabilities the entry of each payment is written with `SetIfAbsentAsync` and no time to
+  live, and a refused write over the host quota ends the recording as store full, answered 503. The index, the
+  retention of 120 days and the ceiling of 900 payments are unchanged.
 - The webhook body is read with the exact member names of Adyen's standard webhook documentation, in the case the
   documentation shows, the way every answer of the API client already was. A member written in another case is no longer
   matched loosely, so a delivery that spells one differently is refused with 400.
-- Internal: the API client tells an HTTP failure from an I/O failure with two plain catch clauses that share one helper,
-  with the same behaviour as before, and the tests keep one clock, `FakeTimeProvider`, in place of a second one of their
-  own.
 
 ## [1.0.0]
 

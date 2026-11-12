@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Net.Mime;
 using System.Text;
 using System.Text.Json;
+using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Http;
 using Hostpanel.Sdk.Plugins.Payment;
 using Innovayse.Hostpanel.Plugins.Adyen.Application.Interfaces;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
@@ -17,7 +19,8 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Infrastructure;
 /// <summary>
 /// Low-level HTTP client for the Adyen Checkout API calls this plugin uses: payment links and refunds. It turns every
 /// failure into an <see cref="AdyenApiException"/> and never logs or reports the API key or a response body. An answer
-/// is read only up to <see cref="MaxResponseBytes"/>, and only when it comes from the host that was called.
+/// is read only up to <see cref="MaxResponseBytes"/>, and only when it comes from the host that was called; the
+/// bounded call, the bounded read and the host check are the shared <see cref="PluginHttp"/>.
 /// </summary>
 internal sealed class AdyenApiClient : IAdyenApi
 {
@@ -35,11 +38,6 @@ internal sealed class AdyenApiClient : IAdyenApi
     /// The header that makes a repeated call a no-op at Adyen.
     /// </summary>
     private const string IdempotencyHeader = "Idempotency-Key";
-
-    /// <summary>
-    /// How many bytes of an answer are read in one step.
-    /// </summary>
-    private const int ReadChunkBytes = 8192;
 
     /// <summary>
     /// The longest one call to Adyen may take before it counts as a transport failure.
@@ -63,9 +61,9 @@ internal sealed class AdyenApiClient : IAdyenApi
     private readonly string _baseAddress;
 
     /// <summary>
-    /// The host of the base address, which every answer must come from.
+    /// The base address as an address: the scheme, host and port every answer must come from.
     /// </summary>
-    private readonly string _expectedHost;
+    private readonly Uri _baseUri;
 
     /// <summary>
     /// Structured logger; the key and bodies are never logged.
@@ -73,9 +71,9 @@ internal sealed class AdyenApiClient : IAdyenApi
     private readonly ILogger _logger;
 
     /// <summary>
-    /// The clock the timeout of every call runs on, so a test can drive it.
+    /// The shared helper that bounds every call and every body read; it runs on the clock the client was given.
     /// </summary>
-    private readonly TimeProvider _clock;
+    private readonly PluginHttp _plugin;
 
     /// <summary>
     /// Initializes the client.
@@ -89,9 +87,9 @@ internal sealed class AdyenApiClient : IAdyenApi
         _http = http;
         _options = options;
         _baseAddress = AdyenEndpoints.BaseAddress(options);
-        _expectedHost = new Uri(_baseAddress).Host;
+        _baseUri = new Uri(_baseAddress);
         _logger = logger;
-        _clock = clock;
+        _plugin = new PluginHttp(clock);
     }
 
     /// <inheritdoc/>
@@ -157,43 +155,6 @@ internal sealed class AdyenApiClient : IAdyenApi
     }
 
     /// <summary>
-    /// Reads at most <see cref="MaxResponseBytes"/> of an answer body as text. The answer arrives with its headers read
-    /// only (see <see cref="SendAsync"/>), so the body is still on the wire when this starts: a body that announces
-    /// more than the limit is refused without a byte of it being read, and one that does not announce its length is
-    /// read in steps and abandoned as soon as it passes the limit.
-    /// </summary>
-    /// <param name="content">The body.</param>
-    /// <param name="operation">What is being done, for the error.</param>
-    /// <param name="status">The HTTP status of the answer, for the error.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>The body text.</returns>
-    /// <exception cref="AdyenApiException">The body is longer than <see cref="MaxResponseBytes"/>.</exception>
-    private static async Task<string> ReadBoundedAsync(
-        HttpContent content, AdyenOperation operation, HttpStatusCode status, CancellationToken ct)
-    {
-        if (content.Headers.ContentLength > MaxResponseBytes)
-        {
-            throw new AdyenApiException(operation, AdyenFailureKind.UnreadableAnswer, status);
-        }
-
-        await using var stream = await content.ReadAsStreamAsync(ct);
-        using var buffer = new MemoryStream();
-        var chunk = new byte[ReadChunkBytes];
-        int read;
-        while ((read = await stream.ReadAsync(chunk.AsMemory(), ct)) > 0)
-        {
-            if (buffer.Length + read > MaxResponseBytes)
-            {
-                throw new AdyenApiException(operation, AdyenFailureKind.UnreadableAnswer, status);
-            }
-
-            buffer.Write(chunk, 0, read);
-        }
-
-        return Encoding.UTF8.GetString(buffer.ToArray());
-    }
-
-    /// <summary>
     /// Reads a success body into a wire record.
     /// </summary>
     /// <typeparam name="T">The wire record.</typeparam>
@@ -253,16 +214,14 @@ internal sealed class AdyenApiClient : IAdyenApi
             request.Content = new StringContent(jsonBody, Encoding.UTF8, MediaTypeNames.Application.Json);
         }
 
-        using var timer = new CancellationTokenSource(RequestTimeout, _clock);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token);
+        HttpStatusCode? status = null;
         try
         {
-            // The headers only: with the default the client reads the whole body into memory before it returns, which
-            // would make the limit on the body below no limit at all.
-            using var response = await _http.SendAsync(
-                request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            RequireExpectedHost(response, operation);
-            var text = await ReadBoundedAsync(response.Content, operation, response.StatusCode, timeout.Token);
+            using var response = await _plugin.SendAsync(_http, request, RequestTimeout, ct);
+            status = response.StatusCode;
+            PluginHttp.EnsureFinalHost(response, _baseUri);
+            var bytes = await _plugin.ReadBoundedAsync(response, MaxResponseBytes, RequestTimeout, ct);
+            var text = Encoding.UTF8.GetString(bytes);
             if (response.IsSuccessStatusCode)
             {
                 return text;
@@ -270,65 +229,32 @@ internal sealed class AdyenApiClient : IAdyenApi
 
             throw Failure(operation, response.StatusCode, text);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (PluginHttpException fault)
         {
-            // Only the timeout fired: the caller did not cancel.
-            _logger.LogWarning("Adyen {Operation} timed out", operation);
-            throw new AdyenApiException(operation, AdyenFailureKind.Timeout);
-        }
-        catch (HttpRequestException ex)
-        {
-            throw ConnectionFailure(operation, ex);
-        }
-        catch (IOException ex)
-        {
-            // A body that broke after its headers arrived.
-            throw ConnectionFailure(operation, ex);
+            throw FromFault(operation, fault.Fault, status);
         }
     }
 
     /// <summary>
-    /// Builds the exception for a call that broke on the network. The cause is named in the log by type only and is not
-    /// kept: its text can quote what was sent or received.
+    /// Turns a fault of the shared HTTP helper into this plugin's own exception, the one place the two are mapped.
+    /// The fault carries no cause, so the log names the fault and nothing that was sent or received.
     /// </summary>
     /// <param name="operation">What was being done.</param>
-    /// <param name="cause">The exception the transport raised.</param>
-    /// <returns>The exception.</returns>
-    private AdyenApiException ConnectionFailure(AdyenOperation operation, Exception cause)
+    /// <param name="fault">What the helper reports went wrong.</param>
+    /// <param name="status">The status of the answer, or <see langword="null"/> when none had arrived.</param>
+    /// <returns>The exception; only a fault about an answer that arrived carries its status.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="fault"/> is not a defined fault.</exception>
+    private AdyenApiException FromFault(AdyenOperation operation, PluginHttpFault fault, HttpStatusCode? status)
     {
-        _logger.LogWarning("Adyen {Operation} could not reach Adyen: {Reason}", operation, cause.GetType().Name);
-        return new AdyenApiException(operation, AdyenFailureKind.ConnectionFailed);
-    }
-
-    /// <summary>
-    /// Refuses an answer that did not come from the host that was called. The HTTP client of the host follows redirects
-    /// on its own, and this plugin cannot switch that off, so a redirect to another host can not be stopped before the
-    /// request is repeated there. What this check guarantees is that such an answer is never read and never believed.
-    /// An answer that does not report the address it came from is refused too: the client of the host always fills it
-    /// in, so a missing one is not an answer this plugin can vouch for.
-    /// </summary>
-    /// <param name="response">The answer.</param>
-    /// <param name="operation">What is being done, for the error.</param>
-    /// <exception cref="AdyenApiException">The final address of the answer is missing or on another host.</exception>
-    private void RequireExpectedHost(HttpResponseMessage response, AdyenOperation operation)
-    {
-        var final = response.RequestMessage?.RequestUri;
-        if (final is null || !IsExpectedAddress(final))
+        _logger.LogWarning("Adyen {Operation} failed: {Fault}", operation, fault);
+        return fault switch
         {
-            _logger.LogWarning("Adyen {Operation} was answered from a host that was not called", operation);
-            throw new AdyenApiException(operation, AdyenFailureKind.RedirectedAway, response.StatusCode);
-        }
-    }
-
-    /// <summary>
-    /// Tells whether an address is an https address on the host that was called.
-    /// </summary>
-    /// <param name="address">The address an answer says it came from.</param>
-    /// <returns><see langword="true"/> for an https address on the expected host.</returns>
-    private bool IsExpectedAddress(Uri address)
-    {
-        return address.Scheme == Uri.UriSchemeHttps
-            && string.Equals(address.Host, _expectedHost, StringComparison.OrdinalIgnoreCase);
+            PluginHttpFault.TooLarge => new AdyenApiException(operation, AdyenFailureKind.UnreadableAnswer, status),
+            PluginHttpFault.UnexpectedHost => new AdyenApiException(operation, AdyenFailureKind.RedirectedAway, status),
+            PluginHttpFault.Transport => new AdyenApiException(operation, AdyenFailureKind.ConnectionFailed),
+            PluginHttpFault.TimedOut => new AdyenApiException(operation, AdyenFailureKind.Timeout),
+            _ => throw new ArgumentOutOfRangeException(nameof(fault), fault, "Unknown HTTP fault."),
+        };
     }
 
     /// <summary>

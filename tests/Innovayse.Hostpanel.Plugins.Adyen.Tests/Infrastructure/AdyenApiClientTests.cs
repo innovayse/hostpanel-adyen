@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using Hostpanel.Sdk.Plugins.Http;
 using Hostpanel.Sdk.Plugins.Payment;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain.Enums;
@@ -710,14 +711,14 @@ public sealed class AdyenApiClientTests
 
     /// <summary>
     /// A transport that breaks with an HTTP failure or with an I/O failure is a connection failure that keeps no cause,
-    /// and the one warning it writes names the type of the cause and nothing the cause says.
+    /// and the one warning it writes names the fault and nothing the cause says.
     /// </summary>
     /// <param name="type">The name of the exception type the transport raises.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Theory]
     [InlineData(nameof(HttpRequestException))]
     [InlineData(nameof(IOException))]
-    public async Task GetPaymentLinkAsync_ATransportFailureOfEitherType_IsAConnectionFailureLoggedByTypeOnly(
+    public async Task GetPaymentLinkAsync_ATransportFailureOfEitherType_IsAConnectionFailureLoggedByFaultOnly(
         string type)
     {
         const string detail = "SECRET-TRANSPORT-DETAIL";
@@ -738,7 +739,20 @@ public sealed class AdyenApiClientTests
         Assert.DoesNotContain(detail, error.ToString(), StringComparison.Ordinal);
         var entry = Assert.Single(_logger.Entries);
         Assert.Equal(LogLevel.Warning, entry.Level);
-        Assert.Equal($"Adyen GetPaymentLink could not reach Adyen: {type}", entry.Message);
+        Assert.Equal("Adyen GetPaymentLink failed: Transport", entry.Message);
+    }
+
+    /// <summary>
+    /// The client the host gives the plugin does not follow a redirect, so a 3xx answer reaches the plugin as it is and
+    /// its credentials are never sent on to the address it names. The shared contract check proves it for the client
+    /// the tests build the way the host does.
+    /// </summary>
+    /// <returns>A task that completes when the check has passed.</returns>
+    [Fact]
+    public async Task Client_TheHostsHttpClient_DoesNotFollowARedirect()
+    {
+        await PluginHttpContract.AssertRedirectIsNotFollowedAsync(
+            () => new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }), CancellationToken.None);
     }
 
     /// <summary>

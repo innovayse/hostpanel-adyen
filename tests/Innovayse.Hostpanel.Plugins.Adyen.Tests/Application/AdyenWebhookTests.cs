@@ -445,18 +445,19 @@ public sealed class AdyenWebhookTests
     }
 
     /// <summary>
-    /// When the host refuses the write because its own quota is used up, the refusal is not hidden: the delivery is not
-    /// acknowledged, so Adyen sends it again, and nothing is half recorded.
+    /// When the host refuses the write because its own quota is used up, the delivery is answered 503, so Adyen sends
+    /// it again, and nothing is half recorded.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task HandleAsync_TheHostRefusesTheWrite_IsNotAcknowledged()
+    public async Task HandleAsync_TheHostRefusesTheWrite_AnswersServiceUnavailable()
     {
         var harness = new GatewayHarness();
         harness.Store.MaxKeys = 0;
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => DeliverAsync(harness, AdyenSamples.Notification()));
+        var reply = await DeliverAsync(harness, AdyenSamples.Notification());
 
+        Assert.Equal((int)HttpStatusCode.ServiceUnavailable, reply.Status);
         Assert.Empty(harness.Store.Values);
     }
 

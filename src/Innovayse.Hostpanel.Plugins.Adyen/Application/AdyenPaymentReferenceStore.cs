@@ -111,11 +111,16 @@ internal sealed class AdyenPaymentReferenceStore
         {
             return await RecordExclusivelyAsync(merchantReference, paymentReference, ct);
         }
+        catch (PluginStoreQuotaException)
+        {
+            // The host refused a new key past its quota: the delivery is answered 503 like a full ceiling.
+            return AdyenRecordOutcome.StoreFull;
+        }
         finally
         {
             Writer.Release();
-        }
     }
+        }
 
     /// <summary>
     /// Finds the payment reference recorded for a payment.
@@ -218,7 +223,7 @@ internal sealed class AdyenPaymentReferenceStore
         await WriteIndexAsync(text, kept, ct);
         if (outcome == AdyenRecordOutcome.Recorded)
         {
-            await _store.SetAsync(key, paymentReference, ct);
+            await WriteEntryAsync(key, paymentReference, ct);
         }
 
         return outcome;
@@ -272,6 +277,25 @@ internal sealed class AdyenPaymentReferenceStore
         }
 
         return kept;
+    }
+
+    /// <summary>
+    /// Writes the entry of a payment. A store with the advanced capabilities writes it only if none exists, with no
+    /// time to live, because the entry is removed by the index and not by the host; any other store gets a plain write.
+    /// </summary>
+    /// <param name="key">The store key of the payment.</param>
+    /// <param name="paymentReference">The payment reference Adyen reported.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A task that completes when the entry is written.</returns>
+    private async Task WriteEntryAsync(string key, string paymentReference, CancellationToken ct)
+    {
+        if (_store is IPluginStoreAdvanced advanced)
+        {
+            await advanced.SetIfAbsentAsync(key, paymentReference, null, ct);
+            return;
+        }
+
+        await _store.SetAsync(key, paymentReference, ct);
     }
 
     /// <summary>

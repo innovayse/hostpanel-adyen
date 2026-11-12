@@ -71,7 +71,7 @@ internal sealed class FakePluginStore : IPluginStore
 
         if (!_values.ContainsKey(key) && _values.Count >= MaxKeys)
         {
-            throw new InvalidOperationException("The plugin store quota is used up.");
+            throw new PluginStoreQuotaException();
         }
 
         _values[key] = value;

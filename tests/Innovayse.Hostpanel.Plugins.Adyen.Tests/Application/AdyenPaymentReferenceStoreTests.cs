@@ -1,3 +1,4 @@
+using Hostpanel.Sdk.Plugins.Store;
 using Innovayse.Hostpanel.Plugins.Adyen.Application;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain.Enums;
@@ -210,18 +211,52 @@ public sealed class AdyenPaymentReferenceStoreTests
     }
 
     /// <summary>
-    /// When the host refuses every write, the refusal reaches the caller and nothing is left behind.
+    /// When the host refuses every write because its quota is used up, the recording ends as store full and nothing
+    /// is left behind.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task RecordAsync_TheHostRefusesTheWrite_TheRefusalReachesTheCaller()
+    public async Task RecordAsync_TheHostRefusesTheWrite_IsStoreFull()
     {
         _store.MaxKeys = 0;
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => Create().RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None));
+        var outcome = await Create().RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None);
 
+        Assert.Equal(AdyenRecordOutcome.StoreFull, outcome);
         Assert.Empty(_store.Values);
+    }
+
+    /// <summary>
+    /// On a store with the advanced capabilities the entry of a payment is kept with no time to live, because the index
+    /// removes it after the retention and the host must not do so earlier.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RecordAsync_AnAdvancedStore_KeepsTheEntryWithoutATimeToLive()
+    {
+        var advanced = new InMemoryPluginStore();
+        var references = new AdyenPaymentReferenceStore(advanced, _clock);
+
+        var outcome = await references.RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None);
+        await advanced.AdvanceAsync(PluginStoreLimits.MaxTimeToLive + TimeSpan.FromDays(1));
+
+        Assert.Equal(AdyenRecordOutcome.Recorded, outcome);
+        Assert.Equal("psp-1", await references.FindAsync(ReferenceOf(1), CancellationToken.None));
+    }
+
+    /// <summary>
+    /// On a store with the advanced capabilities a full host quota ends the recording as store full.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RecordAsync_AnAdvancedStoreOverItsQuota_IsStoreFull()
+    {
+        var advanced = new InMemoryPluginStore(maxKeys: 1);
+
+        var outcome = await new AdyenPaymentReferenceStore(advanced, _clock)
+            .RecordAsync(ReferenceOf(1), "psp-1", CancellationToken.None);
+
+        Assert.Equal(AdyenRecordOutcome.StoreFull, outcome);
     }
 
     /// <summary>
