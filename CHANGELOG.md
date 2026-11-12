@@ -4,16 +4,24 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the plugin follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.1]
 
 ### Changed
 
+- Built against `Hostpanel.Sdk` 3.7.0 (the pin moved from 3.5.0).
+- The API client uses the SDK `PluginHttp` for the bounded call, the bounded read of the body and the check of the host
+  that answered, and no longer keeps its own copies. A refused or dropped connection, a body over 1 MiB, a call past its
+  deadline and an answer from another host arrive as a `PluginHttpException` and are mapped to the plugin's own failure
+  kinds in one place. The warning for such a failure now names the fault instead of the exception type. The tests drop
+  those of the removed helpers and add `PluginHttpContract.AssertRedirectIsNotFollowedAsync`.
+- The payment references are kept as one entry per payment, written by one atomic conditional write with a time to live,
+  so the host removes an expired entry. The shared index, the writer lock, the pruning and their tests are gone. The
+  entries still alive are counted with a prefix listing, and a host whose store lacks the advanced capabilities gets a
+  plain write. The host limits a time to live to 30 days and a listing to 200 keys, so a payment reference is now kept
+  for 30 days instead of 120 and at most 200 payments are recorded at a time instead of 900.
 - The webhook body is read with the exact member names of Adyen's standard webhook documentation, in the case the
   documentation shows, the way every answer of the API client already was. A member written in another case is no longer
   matched loosely, so a delivery that spells one differently is refused with 400.
-- Internal: the API client tells an HTTP failure from an I/O failure with two plain catch clauses that share one helper,
-  with the same behaviour as before, and the tests keep one clock, `FakeTimeProvider`, in place of a second one of their
-  own.
 
 ## [1.0.0]
 
