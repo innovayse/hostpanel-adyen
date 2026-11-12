@@ -6,6 +6,15 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The webhook body is read with the exact member names of Adyen's standard webhook documentation, in the case the
+  documentation shows, the way every answer of the API client already was. A member written in another case is no longer
+  matched loosely, so a delivery that spells one differently is refused with 400.
+- Internal: the API client tells an HTTP failure from an I/O failure with two plain catch clauses that share one helper,
+  with the same behaviour as before, and the tests keep one clock, `FakeTimeProvider`, in place of a second one of their
+  own.
+
 ## [1.0.0]
 
 The first release; the version in `plugin.json` and the project is 1.0.0, and the release tag is `v1.0.0`.

@@ -90,6 +90,50 @@ public sealed class AdyenNotificationReaderTests
     }
 
     /// <summary>
+    /// A name of the envelope or of an entry written in another case than the documented one is not read: the list or
+    /// the item it names is missing, so the body cannot be used.
+    /// </summary>
+    /// <param name="documented">The member name as Adyen documents it.</param>
+    /// <param name="written">The same name in another case.</param>
+    [Theory]
+    [InlineData("notificationItems", "NotificationItems")]
+    [InlineData("notificationItems", "NOTIFICATIONITEMS")]
+    [InlineData("NotificationRequestItem", "notificationRequestItem")]
+    [InlineData("NotificationRequestItem", "NOTIFICATIONREQUESTITEM")]
+    public void Read_AnEnvelopeOrEntryNameInAnotherCase_GivesNothing(string documented, string written)
+    {
+        var body = AdyenSamples.Notification();
+        Assert.Contains($"\"{documented}\":", body, StringComparison.Ordinal);
+
+        Assert.NotNull(Read(body));
+        Assert.Null(Read(body.Replace($"\"{documented}\":", $"\"{written}\":", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A member of the envelope or of an item written in another case than the documented one is not read: it reads as
+    /// missing, while the members written as documented are still read.
+    /// </summary>
+    [Fact]
+    public void Read_AnItemMemberInAnotherCase_ReadsAsMissing()
+    {
+        var items = Read(
+            "{\"Live\":\"true\",\"notificationItems\":[{\"NotificationRequestItem\":"
+            + "{\"EventCode\":\"AUTHORISATION\",\"Success\":\"true\",\"PspReference\":\"psp-1\","
+            + "\"merchantReference\":\"ORDER-1\",\"additionalData\":{\"HmacSignature\":\"c2ln\"},"
+            + "\"amount\":{\"Value\":1050,\"currency\":\"EUR\"}}}]}");
+
+        var item = Assert.Single(items!);
+        Assert.Null(item.Live);
+        Assert.Null(item.EventCode);
+        Assert.Null(item.Success);
+        Assert.Null(item.PspReference);
+        Assert.Null(item.Signature);
+        Assert.Null(item.AmountValue);
+        Assert.Equal("ORDER-1", item.MerchantReference);
+        Assert.Equal("EUR", item.AmountCurrency);
+    }
+
+    /// <summary>
     /// A body that is not JSON, is not an object, has no item list or holds an entry without an item cannot be read.
     /// </summary>
     /// <param name="body">The body.</param>

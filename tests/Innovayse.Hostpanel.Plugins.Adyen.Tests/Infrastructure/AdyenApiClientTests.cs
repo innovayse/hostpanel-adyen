@@ -8,6 +8,7 @@ using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Configuration;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Exceptions;
 using Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests.Infrastructure;
@@ -705,6 +706,39 @@ public sealed class AdyenApiClientTests
                 Assert.Null(error.InnerException);
                 Assert.DoesNotContain(detail, error.ToString(), StringComparison.Ordinal);
             });
+    }
+
+    /// <summary>
+    /// A transport that breaks with an HTTP failure or with an I/O failure is a connection failure that keeps no cause,
+    /// and the one warning it writes names the type of the cause and nothing the cause says.
+    /// </summary>
+    /// <param name="type">The name of the exception type the transport raises.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData(nameof(HttpRequestException))]
+    [InlineData(nameof(IOException))]
+    public async Task GetPaymentLinkAsync_ATransportFailureOfEitherType_IsAConnectionFailureLoggedByTypeOnly(
+        string type)
+    {
+        const string detail = "SECRET-TRANSPORT-DETAIL";
+        Exception failure = type switch
+        {
+            nameof(HttpRequestException) => new HttpRequestException(detail),
+            nameof(IOException) => new IOException(detail),
+            _ => throw new ArgumentOutOfRangeException(nameof(type), type, "No such transport failure."),
+        };
+        _handler.Fail(HttpMethod.Get, AdyenSamples.TestLinkPath, failure);
+
+        var error = await Assert.ThrowsAsync<AdyenApiException>(
+            () => TestClient().GetPaymentLinkAsync(AdyenSamples.LinkId, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.ConnectionFailed, error.Kind);
+        Assert.Null(error.HttpStatus);
+        Assert.Null(error.InnerException);
+        Assert.DoesNotContain(detail, error.ToString(), StringComparison.Ordinal);
+        var entry = Assert.Single(_logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal($"Adyen GetPaymentLink could not reach Adyen: {type}", entry.Message);
     }
 
     /// <summary>

@@ -276,13 +276,28 @@ internal sealed class AdyenApiClient : IAdyenApi
             _logger.LogWarning("Adyen {Operation} timed out", operation);
             throw new AdyenApiException(operation, AdyenFailureKind.Timeout);
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        catch (HttpRequestException ex)
         {
-            // An IOException is a body that broke after its headers arrived. The cause is named by type only: its
-            // text can quote what was sent or received.
-            _logger.LogWarning("Adyen {Operation} could not reach Adyen: {Reason}", operation, ex.GetType().Name);
-            throw new AdyenApiException(operation, AdyenFailureKind.ConnectionFailed);
+            throw ConnectionFailure(operation, ex);
         }
+        catch (IOException ex)
+        {
+            // A body that broke after its headers arrived.
+            throw ConnectionFailure(operation, ex);
+        }
+    }
+
+    /// <summary>
+    /// Builds the exception for a call that broke on the network. The cause is named in the log by type only and is not
+    /// kept: its text can quote what was sent or received.
+    /// </summary>
+    /// <param name="operation">What was being done.</param>
+    /// <param name="cause">The exception the transport raised.</param>
+    /// <returns>The exception.</returns>
+    private AdyenApiException ConnectionFailure(AdyenOperation operation, Exception cause)
+    {
+        _logger.LogWarning("Adyen {Operation} could not reach Adyen: {Reason}", operation, cause.GetType().Name);
+        return new AdyenApiException(operation, AdyenFailureKind.ConnectionFailed);
     }
 
     /// <summary>
