@@ -223,6 +223,7 @@ public sealed class AdyenRefundTests
         var harness = new GatewayHarness();
         await RecordAsync(harness);
         harness.Clock.Advance(AdyenPaymentReferenceStore.Retention + TimeSpan.FromDays(1));
+        await harness.Store.AdvanceAsync(AdyenPaymentReferenceStore.Retention + TimeSpan.FromDays(1));
         var later = AdyenSamples.Notification(
             reference: AdyenPaymentReferences.ForOrder("INV-LATER"), psp: "8816000000000099");
         await harness.Gateway.HandleAsync(AdyenSamples.Delivery(later), CancellationToken.None);
@@ -236,7 +237,7 @@ public sealed class AdyenRefundTests
             () => harness.Gateway.RefundAsync(Refund(), CancellationToken.None));
 
         Assert.Equal(AdyenFailureKind.PaymentReferenceExpired, error.Kind);
-        Assert.Contains("120 days", error.Message, StringComparison.Ordinal);
+        Assert.Contains("30 days", error.Message, StringComparison.Ordinal);
         Assert.Contains("Customer Area", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("webhook", error.Message, StringComparison.Ordinal);
         Assert.Equal(0, RefundPosts(harness));

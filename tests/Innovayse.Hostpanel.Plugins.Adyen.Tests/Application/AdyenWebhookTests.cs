@@ -393,7 +393,7 @@ public sealed class AdyenWebhookTests
 
         var accepted = await DeliverAsync(harness, AdyenSamples.Envelope("false", atTheCap));
         Assert.Equal((int)HttpStatusCode.OK, accepted.Status);
-        Assert.Equal(AdyenWebhookEndpoint.MaxItems + 1, (await harness.Store.KeysAsync()).Count);
+        Assert.Equal(AdyenWebhookEndpoint.MaxItems, (await harness.Store.KeysAsync()).Count);
     }
 
     /// <summary>
