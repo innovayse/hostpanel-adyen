@@ -13,6 +13,15 @@ internal static class AdyenEndpoints
     /// </summary>
     public const string PaymentLinks = "/paymentLinks";
 
+    /// <summary>The path that answers with the API credential the key belongs to.</summary>
+    public const string Me = "/me";
+
+    /// <summary>The base address of the Management API in the test environment.</summary>
+    private const string TestManagementBaseAddress = "https://management-test.adyen.com/v3";
+
+    /// <summary>The base address of the Management API in the live environment; it does not depend on the merchant's URL prefix.</summary>
+    private const string LiveManagementBaseAddress = "https://management-live.adyen.com/v3";
+
     /// <summary>
     /// The version of the Checkout API this plugin is written against.
     /// </summary>
@@ -55,6 +64,20 @@ internal static class AdyenEndpoints
     /// </summary>
     /// <param name="linkId">The payment link id; escaped so it can never change the path.</param>
     /// <returns>The path.</returns>
+    /// <summary>Gets the base address of the Management API of a mode; it is a different host from the Checkout API.</summary>
+    /// <param name="mode">The mode.</param>
+    /// <returns>The base address, with its version.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The mode is not known.</exception>
+    public static string ManagementBaseAddress(AdyenMode mode)
+    {
+        return mode switch
+        {
+            AdyenMode.Test => TestManagementBaseAddress,
+            AdyenMode.Live => LiveManagementBaseAddress,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown Adyen mode."),
+        };
+    }
+
     public static string PaymentLink(string linkId)
     {
         return $"{PaymentLinks}/{Uri.EscapeDataString(linkId)}";

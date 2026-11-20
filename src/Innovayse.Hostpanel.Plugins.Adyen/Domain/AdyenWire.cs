@@ -44,6 +44,24 @@ internal static class AdyenWire
     /// </summary>
     private const string AuthorisationWord = "AUTHORISATION";
 
+    /// <summary>The event code of a refund notification.</summary>
+    private const string RefundWord = "REFUND";
+
+    /// <summary>The event code of a cancellation notification.</summary>
+    private const string CancellationWord = "CANCELLATION";
+
+    /// <summary>The event code of a chargeback notification.</summary>
+    private const string ChargebackWord = "CHARGEBACK";
+
+    /// <summary>The event code that announces a chargeback.</summary>
+    private const string NotificationOfChargebackWord = "NOTIFICATION_OF_CHARGEBACK";
+
+    /// <summary>The event code of a request for information.</summary>
+    private const string RequestForInformationWord = "REQUEST_FOR_INFORMATION";
+
+    /// <summary>The event code of a stored payment method.</summary>
+    private const string RecurringContractWord = "RECURRING_CONTRACT";
+
     /// <summary>
     /// The status word of a refund request Adyen accepted.
     /// </summary>
@@ -92,12 +110,18 @@ internal static class AdyenWire
     /// Reads the event code of a notification item.
     /// </summary>
     /// <param name="raw">The code as Adyen sent it; may be <see langword="null"/>.</param>
-    /// <returns>The event, or unknown for a code the plugin does not act on.</returns>
+    /// <returns>The event, or unknown for a code the plugin does not read.</returns>
     public static AdyenEventCode ReadEventCode(string? raw)
     {
         return raw switch
         {
             AuthorisationWord => AdyenEventCode.Authorisation,
+            RefundWord => AdyenEventCode.Refund,
+            CancellationWord => AdyenEventCode.Cancellation,
+            ChargebackWord => AdyenEventCode.Chargeback,
+            NotificationOfChargebackWord => AdyenEventCode.NotificationOfChargeback,
+            RequestForInformationWord => AdyenEventCode.RequestForInformation,
+            RecurringContractWord => AdyenEventCode.RecurringContract,
             _ => AdyenEventCode.Unknown,
         };
     }

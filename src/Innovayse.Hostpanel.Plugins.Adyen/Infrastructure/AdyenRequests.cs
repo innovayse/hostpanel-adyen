@@ -1,3 +1,4 @@
+using System.Globalization;
 using Hostpanel.Sdk.Plugins.Payment;
 using Innovayse.Hostpanel.Plugins.Adyen.Domain;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Dtos;
@@ -14,6 +15,12 @@ internal static class AdyenRequests
     /// </summary>
     private const int MaxDescriptionLength = 280;
 
+    /// <summary>The longest e-mail address Adyen accepts for a shopper.</summary>
+    private const int MaxEmailLength = 254;
+
+    /// <summary>The format of the expiry moment: ISO 8601 in UTC, to the second.</summary>
+    private const string ExpiryFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'";
+
     /// <summary>
     /// Builds the create-link body: one payment link on Adyen's own payment page, with the payer offered a button back
     /// to the host's URL (the host reads the outcome from the status, not from the URL). No payment method is named, so
@@ -25,7 +32,7 @@ internal static class AdyenRequests
     /// <param name="merchantAccount">The merchant account the payment is made for.</param>
     /// <returns>The body.</returns>
     public static AdyenCreateLinkWire CreatePaymentLink(
-        PaymentInstruction instruction, string reference, AdyenCurrency currency, string merchantAccount)
+        PaymentInstruction instruction, string reference, AdyenCurrency currency, AdyenLinkOptions options, string merchantAccount)
     {
         return new AdyenCreateLinkWire(
             AdyenAmountWire.Of(currency.Alpha, instruction.AmountMinor),
@@ -33,7 +40,11 @@ internal static class AdyenRequests
             reference,
             instruction.ReturnUrl,
             Description(instruction),
-            AdyenLocales.Resolve(instruction.Language));
+            AdyenLocales.Resolve(instruction.Language),
+            ShopperEmail(instruction.PayerEmail),
+            options.ExpiresAt?.ToString(ExpiryFormat, CultureInfo.InvariantCulture),
+            options.AllowedPaymentMethods.Count > 0 ? options.AllowedPaymentMethods : null,
+            options.BlockedPaymentMethods.Count > 0 ? options.BlockedPaymentMethods : null);
     }
 
     /// <summary>
@@ -67,6 +78,15 @@ internal static class AdyenRequests
     /// </summary>
     /// <param name="instruction">The host's payment instruction.</param>
     /// <returns>The description.</returns>
+    /// <summary>Prepares the payer's e-mail address for Adyen.</summary>
+    /// <param name="value">The address the host sent, or <see langword="null"/>.</param>
+    /// <returns>The trimmed address when it has an at sign, no white space and fits Adyen's limit; otherwise <see langword="null"/>, so a malformed address never makes Adyen refuse the link.</returns>
+    internal static string? ShopperEmail(string? value)
+    {
+        var email = value?.Trim();
+        return email is { Length: > 0 and <= MaxEmailLength } && email.Contains('@') && !email.Any(char.IsWhiteSpace) ? email : null;
+    }
+
     private static string Description(PaymentInstruction instruction)
     {
         var text = string.IsNullOrWhiteSpace(instruction.Description)

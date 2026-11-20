@@ -95,10 +95,10 @@ internal sealed class AdyenApiClient : IAdyenApi
     /// <inheritdoc/>
     /// <exception cref="AdyenApiException">Adyen refused the call or could not be reached.</exception>
     public async Task<AdyenPaymentLink> CreatePaymentLinkAsync(
-        PaymentInstruction instruction, string reference, AdyenCurrency currency, CancellationToken ct)
+        PaymentInstruction instruction, string reference, AdyenCurrency currency, AdyenLinkOptions options, CancellationToken ct)
     {
         var body = JsonSerializer.Serialize(
-            AdyenRequests.CreatePaymentLink(instruction, reference, currency, _options.MerchantAccount));
+            AdyenRequests.CreatePaymentLink(instruction, reference, currency, options, _options.MerchantAccount));
         var text = await SendAsync(
             HttpMethod.Post,
             AdyenEndpoints.PaymentLinks,
@@ -130,6 +130,20 @@ internal sealed class AdyenApiClient : IAdyenApi
             null,
             ct);
         return Read<AdyenPaymentLinkWire>(text, AdyenOperation.ExpirePaymentLink).ToDomain();
+    }
+
+    /// <inheritdoc/>
+    /// <exception cref="AdyenApiException">Adyen refused the key, or the call could not be made.</exception>
+    public async Task VerifyApiKeyAsync(CancellationToken ct)
+    {
+        await SendAsync(
+            HttpMethod.Get,
+            AdyenEndpoints.Me,
+            AdyenOperation.VerifyApiKey,
+            null,
+            null,
+            ct,
+            AdyenEndpoints.ManagementBaseAddress(_options.Mode));
     }
 
     /// <inheritdoc/>
@@ -188,6 +202,7 @@ internal sealed class AdyenApiClient : IAdyenApi
     /// <param name="ct">
     /// Cancellation token of the caller; a cancellation the caller asked for stays a cancellation.
     /// </param>
+    /// <param name="baseAddress">The base address to send to; the Checkout API of the mode when <see langword="null"/>.</param>
     /// <returns>The response body text.</returns>
     /// <exception cref="AdyenApiException">
     /// Adyen answered with a failure status, answered from another host, answered with too much, or could not be
@@ -199,9 +214,11 @@ internal sealed class AdyenApiClient : IAdyenApi
         AdyenOperation operation,
         string? jsonBody,
         string? idempotencyKey,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? baseAddress = null)
     {
-        using var request = new HttpRequestMessage(method, new Uri(_baseAddress + path));
+        var root = baseAddress ?? _baseAddress;
+        using var request = new HttpRequestMessage(method, new Uri(root + path));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(MediaTypeNames.Application.Json));
         request.Headers.TryAddWithoutValidation(ApiKeyHeader, _options.ApiKey);
         if (idempotencyKey is not null)
@@ -219,7 +236,7 @@ internal sealed class AdyenApiClient : IAdyenApi
         {
             using var response = await _plugin.SendAsync(_http, request, RequestTimeout, ct);
             status = response.StatusCode;
-            PluginHttp.EnsureFinalHost(response, _baseUri);
+            PluginHttp.EnsureFinalHost(response, baseAddress is null ? _baseUri : new Uri(baseAddress));
             var bytes = await _plugin.ReadBoundedAsync(response, MaxResponseBytes, RequestTimeout, ct);
             var text = Encoding.UTF8.GetString(bytes);
             if (response.IsSuccessStatusCode)

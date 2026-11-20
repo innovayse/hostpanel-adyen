@@ -200,6 +200,17 @@ public sealed class PluginManifestTests
         Assert.Equal(AdyenModes.NameOf(AdyenMode.Test), mode.Default);
 
         Assert.Equal(PluginSettingType.Select, settings[AdyenConfigKeys.Currency].Type);
+
+        var expiry = settings[AdyenConfigKeys.LinkExpiryDays];
+        Assert.Equal(PluginSettingType.Number, expiry.Type);
+        Assert.False(expiry.Required);
+        Assert.Equal(AdyenLinkOptions.MinExpiryDays, expiry.Min);
+        Assert.Equal(AdyenLinkOptions.MaxExpiryDays, expiry.Max);
+        foreach (var methods in new[] { AdyenConfigKeys.AllowedPaymentMethods, AdyenConfigKeys.BlockedPaymentMethods })
+        {
+            Assert.Equal(PluginSettingType.Text, settings[methods].Type);
+            Assert.False(settings[methods].Required);
+        }
     }
 
     /// <summary>
@@ -220,6 +231,9 @@ public sealed class PluginManifestTests
             AdyenConfigKeys.LiveMerchantAccount,
             AdyenConfigKeys.LiveHmacKey,
             AdyenConfigKeys.LiveUrlPrefix,
+            AdyenConfigKeys.LinkExpiryDays,
+            AdyenConfigKeys.AllowedPaymentMethods,
+            AdyenConfigKeys.BlockedPaymentMethods,
         }.OrderBy(k => k, StringComparer.Ordinal).ToArray();
 
         Assert.Equal(read, declared);

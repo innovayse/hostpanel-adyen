@@ -52,6 +52,15 @@ internal static class AdyenConfigKeys
     /// </summary>
     public const string LiveUrlPrefix = "live_url_prefix";
 
+    /// <summary>Key for the number of days a payment link stays open.</summary>
+    public const string LinkExpiryDays = "link_expiry_days";
+
+    /// <summary>Key for the payment method types the payment page offers and no others.</summary>
+    public const string AllowedPaymentMethods = "allowed_payment_methods";
+
+    /// <summary>Key for the payment method types the payment page never offers.</summary>
+    public const string BlockedPaymentMethods = "blocked_payment_methods";
+
     /// <summary>
     /// The keys of the test settings.
     /// </summary>

@@ -12,6 +12,10 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Dtos;
 /// <param name="ReturnUrl">The address the payer is offered a button back to.</param>
 /// <param name="Description">The text shown on the payment page.</param>
 /// <param name="ShopperLocale">The language of the payment page; left out when Adyen has none for the payer.</param>
+/// <param name="ShopperEmail">The payer's e-mail address, which decides which methods Adyen offers and where it sends a receipt; left out when the host sent none.</param>
+/// <param name="ExpiresAt">When the link stops working, as an ISO 8601 moment; left out to keep Adyen's default of 24 hours.</param>
+/// <param name="AllowedPaymentMethods">The payment method types to offer and no others; left out for every method of the account.</param>
+/// <param name="BlockedPaymentMethods">The payment method types never to offer; left out for none.</param>
 internal sealed record AdyenCreateLinkWire(
     [property: JsonPropertyName("amount")] AdyenAmountWire Amount,
     [property: JsonPropertyName("merchantAccount")] string MerchantAccount,
@@ -20,4 +24,16 @@ internal sealed record AdyenCreateLinkWire(
     [property: JsonPropertyName("description")] string Description,
     [property: JsonPropertyName("shopperLocale")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? ShopperLocale);
+    string? ShopperLocale,
+    [property: JsonPropertyName("shopperEmail")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ShopperEmail,
+    [property: JsonPropertyName("expiresAt")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ExpiresAt,
+    [property: JsonPropertyName("allowedPaymentMethods")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<string>? AllowedPaymentMethods,
+    [property: JsonPropertyName("blockedPaymentMethods")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<string>? BlockedPaymentMethods);

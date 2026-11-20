@@ -17,10 +17,11 @@ internal interface IAdyenApi
     /// The merchant reference of the link, made by <c>AdyenPaymentReferences.ForOrder</c>.
     /// </param>
     /// <param name="currency">The currency to charge in.</param>
+    /// <param name="options">The administrator's choices for every link: expiry and the payment methods offered.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The created payment link.</returns>
     Task<AdyenPaymentLink> CreatePaymentLinkAsync(
-        PaymentInstruction instruction, string reference, AdyenCurrency currency, CancellationToken ct);
+        PaymentInstruction instruction, string reference, AdyenCurrency currency, AdyenLinkOptions options, CancellationToken ct);
 
     /// <summary>
     /// Reads a payment link.
@@ -52,6 +53,12 @@ internal interface IAdyenApi
     /// </param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The refund request as Adyen answered it.</returns>
+    /// <summary>Reads the API credential behind the key from the Management API, which proves the key works.</summary>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A task that completes when Adyen has answered.</returns>
+    /// <remarks>A key Adyen refuses, a key without the Management API role and a failure to reach Adyen are raised as the plugin's API exception, which carries the HTTP status.</remarks>
+    Task VerifyApiKeyAsync(CancellationToken ct);
+
     Task<AdyenRefund> CreateRefundAsync(
         string paymentReference,
         AdyenCurrency currency,
