@@ -14,7 +14,7 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 /// Receives the Adyen webhook the host forwards to the plugin's callback route. It changes one thing only: for a
 /// successful authorisation of a payment this plugin created it records the payment reference Adyen reports, because a
 /// refund is made against that reference and the Checkout API does not return it when a payment link is read. It never
-/// decides the state of a payment: that is the host's polling of <see cref="AdyenPaymentGateway.GetStatusAsync"/>,
+/// decides the state of a payment: that is the host's polling of <see cref="AdyenPaymentGateway.GetStatusAsync(string, CancellationToken)"/>,
 /// which always reads Adyen's own state.
 /// </summary>
 /// <remarks>
@@ -241,11 +241,6 @@ internal sealed class AdyenWebhookEndpoint
         }
     }
 
-    /// <summary>
-    /// Tells whether a verified item is a successful authorisation of a payment this plugin created.
-    /// </summary>
-    /// <param name="item">The notification item.</param>
-    /// <returns><see langword="true"/> when its payment reference is to be recorded.</returns>
     /// <summary>Tells whether a verified item is an event the plugin only reports: it records nothing for it.</summary>
     /// <param name="item">The verified item.</param>
     /// <returns><see langword="true"/> for a refund, a cancellation, a chargeback, a request for information or a stored method.</returns>
@@ -275,6 +270,11 @@ internal sealed class AdyenWebhookEndpoint
             item.Success);
     }
 
+    /// <summary>
+    /// Tells whether a verified item is a successful authorisation of a payment this plugin created.
+    /// </summary>
+    /// <param name="item">The notification item.</param>
+    /// <returns><see langword="true"/> when its payment reference is to be recorded.</returns>
     private static bool IsToRecord(AdyenNotification item)
     {
         return item.IsSuccessfulAuthorisation()

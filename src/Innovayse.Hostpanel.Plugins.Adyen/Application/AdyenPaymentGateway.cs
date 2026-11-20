@@ -19,7 +19,7 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 /// <summary>
 /// Adyen payment gateway plugin. A payment is an Adyen payment link the payer completes on Adyen's own hosted payment
 /// page; the plugin reads the link when the host asks for the status, expires it while it is unpaid, and refunds the
-/// payment on request. Settlement is the host's polling of <see cref="GetStatusAsync"/>, which always reads Adyen's own
+/// payment on request. Settlement is the host's polling of <see cref="GetStatusAsync(string, CancellationToken)"/>, which always reads Adyen's own
 /// state. The plugin also answers one webhook route, but only to record the payment reference Adyen reports for a
 /// successful authorisation, because a refund is made against that reference and the Checkout API does not return it
 /// when a link is read. Configured from the admin Integrations page through the <c>integration:adyen:*</c> settings.

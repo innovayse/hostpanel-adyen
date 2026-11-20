@@ -29,6 +29,7 @@ internal static class AdyenRequests
     /// <param name="instruction">The host's payment instruction.</param>
     /// <param name="reference">The merchant reference of the link.</param>
     /// <param name="currency">The currency of the amount.</param>
+    /// <param name="options">The saved link options: expiry and the allowed and blocked payment methods.</param>
     /// <param name="merchantAccount">The merchant account the payment is made for.</param>
     /// <returns>The body.</returns>
     public static AdyenCreateLinkWire CreatePaymentLink(
@@ -73,11 +74,6 @@ internal static class AdyenRequests
             AdyenAmountWire.Of(currency.Alpha, amountMinor), merchantAccount, hostRefundId);
     }
 
-    /// <summary>
-    /// Chooses the text shown on the payment page: the invoice text, else the order number, cut to what Adyen shows.
-    /// </summary>
-    /// <param name="instruction">The host's payment instruction.</param>
-    /// <returns>The description.</returns>
     /// <summary>Prepares the payer's e-mail address for Adyen.</summary>
     /// <param name="value">The address the host sent, or <see langword="null"/>.</param>
     /// <returns>The trimmed address when it has an at sign, no white space and fits Adyen's limit; otherwise <see langword="null"/>, so a malformed address never makes Adyen refuse the link.</returns>
@@ -87,6 +83,11 @@ internal static class AdyenRequests
         return email is { Length: > 0 and <= MaxEmailLength } && email.Contains('@') && !email.Any(char.IsWhiteSpace) ? email : null;
     }
 
+    /// <summary>
+    /// Chooses the text shown on the payment page: the invoice text, else the order number, cut to what Adyen shows.
+    /// </summary>
+    /// <param name="instruction">The host's payment instruction.</param>
+    /// <returns>The description.</returns>
     private static string Description(PaymentInstruction instruction)
     {
         var text = string.IsNullOrWhiteSpace(instruction.Description)

@@ -53,12 +53,6 @@ internal interface IAdyenApi
     /// </param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The refund request as Adyen answered it.</returns>
-    /// <summary>Reads the API credential behind the key from the Management API, which proves the key works.</summary>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>A task that completes when Adyen has answered.</returns>
-    /// <remarks>A key Adyen refuses, a key without the Management API role and a failure to reach Adyen are raised as the plugin's API exception, which carries the HTTP status.</remarks>
-    Task VerifyApiKeyAsync(CancellationToken ct);
-
     Task<AdyenRefund> CreateRefundAsync(
         string paymentReference,
         AdyenCurrency currency,
@@ -66,4 +60,10 @@ internal interface IAdyenApi
         string? hostRefundId,
         string idempotencyKey,
         CancellationToken ct);
+
+    /// <summary>Reads the API credential behind the key from the Management API, which proves the key works.</summary>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A task that completes when Adyen has answered.</returns>
+    /// <remarks>A key Adyen refuses, a key without the Management API role and a failure to reach Adyen are raised as the plugin's API exception, which carries the HTTP status.</remarks>
+    Task VerifyApiKeyAsync(CancellationToken ct);
 }

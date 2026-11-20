@@ -59,11 +59,6 @@ internal static class AdyenEndpoints
         };
     }
 
-    /// <summary>
-    /// Gets the path of one payment link.
-    /// </summary>
-    /// <param name="linkId">The payment link id; escaped so it can never change the path.</param>
-    /// <returns>The path.</returns>
     /// <summary>Gets the base address of the Management API of a mode; it is a different host from the Checkout API.</summary>
     /// <param name="mode">The mode.</param>
     /// <returns>The base address, with its version.</returns>
@@ -78,6 +73,11 @@ internal static class AdyenEndpoints
         };
     }
 
+    /// <summary>
+    /// Gets the path of one payment link.
+    /// </summary>
+    /// <param name="linkId">The payment link id; escaped so it can never change the path.</param>
+    /// <returns>The path.</returns>
     public static string PaymentLink(string linkId)
     {
         return $"{PaymentLinks}/{Uri.EscapeDataString(linkId)}";
