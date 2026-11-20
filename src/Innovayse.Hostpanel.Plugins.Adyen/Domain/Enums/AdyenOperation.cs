@@ -24,4 +24,9 @@ internal enum AdyenOperation
     /// Refunds a captured payment.
     /// </summary>
     CreateRefund = 4,
+
+    /// <summary>
+    /// Reading the API credential behind the key, which proves the key works.
+    /// </summary>
+    VerifyApiKey = 5,
 }

@@ -14,7 +14,7 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 /// Receives the Adyen webhook the host forwards to the plugin's callback route. It changes one thing only: for a
 /// successful authorisation of a payment this plugin created it records the payment reference Adyen reports, because a
 /// refund is made against that reference and the Checkout API does not return it when a payment link is read. It never
-/// decides the state of a payment: that is the host's polling of <see cref="AdyenPaymentGateway.GetStatusAsync"/>,
+/// decides the state of a payment: that is the host's polling of <see cref="AdyenPaymentGateway.GetStatusAsync(string, CancellationToken)"/>,
 /// which always reads Adyen's own state.
 /// </summary>
 /// <remarks>
@@ -185,6 +185,11 @@ internal sealed class AdyenWebhookEndpoint
             return Text(HttpStatusCode.BadRequest, Refused);
         }
 
+        foreach (var item in items.Where(IsToReport))
+        {
+            LogReported(item);
+        }
+
         foreach (var item in items.Where(IsToRecord))
         {
             var outcome = await _references.RecordAsync(
@@ -234,6 +239,35 @@ internal sealed class AdyenWebhookEndpoint
             default:
                 throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unknown record outcome.");
         }
+    }
+
+    /// <summary>Tells whether a verified item is an event the plugin only reports: it records nothing for it.</summary>
+    /// <param name="item">The verified item.</param>
+    /// <returns><see langword="true"/> for a refund, a cancellation, a chargeback, a request for information or a stored method.</returns>
+    private static bool IsToReport(AdyenNotification item)
+    {
+        return AdyenWire.ReadEventCode(item.EventCode) is not (AdyenEventCode.Unknown or AdyenEventCode.Authorisation);
+    }
+
+    /// <summary>
+    /// Logs a reported event. The host has no way to receive it, so the log is the record: a chargeback, a request for
+    /// information and a refund or cancellation that did not succeed are warnings. Only the event code, the outcome and
+    /// the merchant reference of this plugin's own links are logged, never text from the notification.
+    /// </summary>
+    /// <param name="item">The verified item.</param>
+    private void LogReported(AdyenNotification item)
+    {
+        var code = AdyenWire.ReadEventCode(item.EventCode);
+        var attention = code is AdyenEventCode.Chargeback
+            or AdyenEventCode.NotificationOfChargeback
+            or AdyenEventCode.RequestForInformation
+            || (code is AdyenEventCode.Refund or AdyenEventCode.Cancellation && item.Success != true);
+        _logger.Log(
+            attention ? LogLevel.Warning : LogLevel.Information,
+            "An Adyen {EventCode} notification arrived for merchant reference {MerchantReference}, success {Success}",
+            code,
+            AdyenPaymentReferences.IsOwn(item.MerchantReference) ? item.MerchantReference : null,
+            item.Success);
     }
 
     /// <summary>

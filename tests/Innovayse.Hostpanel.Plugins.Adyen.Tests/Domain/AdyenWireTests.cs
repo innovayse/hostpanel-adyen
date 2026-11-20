@@ -66,7 +66,6 @@ public sealed class AdyenWireTests
     [InlineData("authorisation")]
     [InlineData("Authorisation")]
     [InlineData("AUTHORISATION ")]
-    [InlineData("REFUND")]
     [InlineData("CAPTURE")]
     public void ReadEventCode_AnyOtherCode_IsUnknown(string? raw)
     {
@@ -128,5 +127,22 @@ public sealed class AdyenWireTests
         }
 
         Assert.Throws<ArgumentOutOfRangeException>(() => AdyenWire.WordOf((AdyenLinkStatus)0));
+    }
+
+    /// <summary>
+    /// The refund, cancellation, chargeback and information codes are read, with their exact spelling.
+    /// </summary>
+    /// <param name="raw">The code as Adyen sends it.</param>
+    /// <param name="expected">The event it names.</param>
+    [Theory]
+    [InlineData("REFUND", nameof(AdyenEventCode.Refund))]
+    [InlineData("CANCELLATION", nameof(AdyenEventCode.Cancellation))]
+    [InlineData("CHARGEBACK", nameof(AdyenEventCode.Chargeback))]
+    [InlineData("NOTIFICATION_OF_CHARGEBACK", nameof(AdyenEventCode.NotificationOfChargeback))]
+    [InlineData("REQUEST_FOR_INFORMATION", nameof(AdyenEventCode.RequestForInformation))]
+    [InlineData("RECURRING_CONTRACT", nameof(AdyenEventCode.RecurringContract))]
+    public void ReadEventCode_ADocumentedCode_ReadsItsEvent(string raw, string expected)
+    {
+        Assert.Equal(expected, AdyenWire.ReadEventCode(raw).ToString());
     }
 }

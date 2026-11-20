@@ -4,6 +4,21 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the plugin follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0]
+
+### Added
+
+- `link_expiry_days` setting: how many days a payment link stays open (`expiresAt`, the end of that day in UTC). Adyen's own default of 24 hours left an invoice paid later with a dead link. Blank keeps Adyen's default.
+- `allowed_payment_methods` and `blocked_payment_methods` settings, sent as `allowedPaymentMethods` and `blockedPaymentMethods` on the link.
+- The payer's e-mail address (`PaymentInstruction.PayerEmail`) is sent as `shopperEmail`.
+- `IPluginStatus`: the admin's Test connection reads the API credential behind the key from the Management API (`GET /v3/me`) and reports healthy, degraded or unavailable with a fixed sentence.
+- The webhook reads `REFUND`, `CANCELLATION`, `CHARGEBACK`, `NOTIFICATION_OF_CHARGEBACK`, `REQUEST_FOR_INFORMATION` and `RECURRING_CONTRACT`. They are acknowledged, write nothing and are logged, as warnings for a chargeback, a request for information and a refund or cancellation that did not succeed.
+
+### Changed
+
+- The check that looks for a payment link in the other mode, and the refusal of one key saved for both modes, moved out of `AdyenPaymentGateway` into `AdyenOtherModeCheck`.
+- The README no longer says the plugin store has no expiry: the SDK's `IPluginStoreAdvanced` has one, and the real limit is its 30 day maximum, which is why the payment reference store stays for now. It also describes the HTTP handling as the SDK's `PluginHttp`, which the client already used.
+
 ## [1.0.1]
 
 ### Changed

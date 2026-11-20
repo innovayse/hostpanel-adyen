@@ -45,11 +45,12 @@ public sealed class AdyenApiClientTests
     /// </summary>
     /// <param name="client">The client.</param>
     /// <param name="instruction">The instruction; the sample one when <see langword="null"/>.</param>
+    /// <param name="options">The link options; none when <see langword="null"/>.</param>
     /// <returns>The created link.</returns>
-    private static Task<AdyenPaymentLink> CreateAsync(AdyenApiClient client, PaymentInstruction? instruction = null)
+    private static Task<AdyenPaymentLink> CreateAsync(AdyenApiClient client, PaymentInstruction? instruction = null, AdyenLinkOptions? options = null)
     {
         return client.CreatePaymentLinkAsync(
-            instruction ?? AdyenSamples.Instruction(), AdyenSamples.Reference, Euro, CancellationToken.None);
+            instruction ?? AdyenSamples.Instruction(), AdyenSamples.Reference, Euro, options ?? AdyenLinkOptions.Default, CancellationToken.None);
     }
 
     /// <summary>

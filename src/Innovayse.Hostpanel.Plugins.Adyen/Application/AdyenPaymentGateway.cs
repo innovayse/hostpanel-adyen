@@ -2,6 +2,7 @@ using System.Net;
 using Hostpanel.Sdk.Base;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Lifecycle;
 using Hostpanel.Sdk.Plugins.Payment;
 using Hostpanel.Sdk.Plugins.Store;
 using Innovayse.Hostpanel.Plugins.Adyen.Application.Interfaces;
@@ -18,12 +19,12 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 /// <summary>
 /// Adyen payment gateway plugin. A payment is an Adyen payment link the payer completes on Adyen's own hosted payment
 /// page; the plugin reads the link when the host asks for the status, expires it while it is unpaid, and refunds the
-/// payment on request. Settlement is the host's polling of <see cref="GetStatusAsync"/>, which always reads Adyen's own
+/// payment on request. Settlement is the host's polling of <see cref="GetStatusAsync(string, CancellationToken)"/>, which always reads Adyen's own
 /// state. The plugin also answers one webhook route, but only to record the payment reference Adyen reports for a
 /// successful authorisation, because a refund is made against that reference and the Checkout API does not return it
 /// when a link is read. Configured from the admin Integrations page through the <c>integration:adyen:*</c> settings.
 /// </summary>
-public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlugin, IPluginEndpoints
+public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlugin, IPluginEndpoints, IPluginStatus
 {
     /// <summary>
     /// The plugin id as declared in plugin.json.
@@ -55,6 +56,11 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     /// The payment references the webhook recorded in the plugin's own store, which a refund needs.
     /// </summary>
     private readonly AdyenPaymentReferenceStore _references;
+
+    /// <summary>
+    /// Looks for a payment link in the other mode when the current one does not know it, and refuses one key given to both modes.
+    /// </summary>
+    private readonly AdyenOtherModeCheck _otherModes;
 
     /// <summary>
     /// Initializes the gateway; called by the plugin activator through its public constructor.
@@ -95,6 +101,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         _http = httpClient;
         _clock = clock;
         _references = new AdyenPaymentReferenceStore(store, clock);
+        _otherModes = new AdyenOtherModeCheck(Setting, CreateClient);
     }
 
     /// <inheritdoc/>
@@ -124,7 +131,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         var reference = AdyenPaymentReferences.ForOrder(instruction.OrderNumber);
         RequirePositiveAmount(instruction.AmountMinor, nameof(instruction));
 
-        var link = await CreateClient().CreatePaymentLinkAsync(instruction, reference, ConfiguredCurrency(), ct);
+        var link = await CreateClient().CreatePaymentLinkAsync(instruction, reference, ConfiguredCurrency(), ReadLinkOptions(), ct);
 
         // The payer is sent to whatever address Adyen names; only an Adyen address may be handed to the host.
         if (link.Id is not { Length: > 0 } id || link.Url is not { } url || !AdyenHosts.IsAdyenHttpsUrl(url))
@@ -155,7 +162,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         }
         catch (AdyenApiException ex) when (ex.HttpStatus == HttpStatusCode.NotFound)
         {
-            await ThrowWhenInTheOtherModeAsync(gatewayOrderId, ct);
+            await _otherModes.ThrowWhenInTheOtherModeAsync(ConfiguredMode(), gatewayOrderId, ct);
 
             // The link is unknown to Adyen: treated as declined, like a payment that never completed.
             return new GatewayPaymentStatus(GatewayPaymentState.Declined, null, ex.ErrorCode);
@@ -182,7 +189,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         }
         catch (AdyenApiException ex) when (ex.HttpStatus == HttpStatusCode.NotFound)
         {
-            await ThrowWhenInTheOtherModeAsync(gatewayOrderId, ct);
+            await _otherModes.ThrowWhenInTheOtherModeAsync(ConfiguredMode(), gatewayOrderId, ct);
 
             // A link Adyen does not know holds nothing to cancel.
             return new PaymentCancelResult(PaymentCancelOutcome.NotCancellable, null);
@@ -254,6 +261,47 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
             instruction.RefundId,
             instruction.AlreadyRefundedMinor,
             ct);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Reads the API credential behind the key of the current mode from the Management API, which proves the key works.
+    /// A key Adyen refuses is unavailable; a key that works for payments but lacks the Management API role is degraded,
+    /// since its permissions could not be checked. The report is a fixed sentence, never text from Adyen.
+    /// </remarks>
+    public async Task<PluginStatusReport> GetStatusAsync(CancellationToken ct)
+    {
+        IAdyenApi client;
+        try
+        {
+            client = CreateClient();
+        }
+        catch (AdyenRefusalException)
+        {
+            // CreateClient refuses a mode that is unreadable or a mode without its key, merchant account or live prefix.
+            return new PluginStatusReport(PluginHealth.Unavailable, "The mode, the API key, the merchant account or the live URL prefix is missing or not valid.");
+        }
+
+        try
+        {
+            await client.VerifyApiKeyAsync(ct);
+        }
+        catch (AdyenApiException ex)
+        {
+            _logger.LogWarning("The Adyen connection check failed with HTTP status {Status}", (int?)ex.HttpStatus);
+            return ex.HttpStatus switch
+            {
+                HttpStatusCode.Unauthorized => new PluginStatusReport(PluginHealth.Unavailable, "Adyen does not accept the API key for this mode."),
+                HttpStatusCode.Forbidden => new PluginStatusReport(
+                    PluginHealth.Degraded, "The API key is accepted but may not read its own credential, so its roles could not be checked."),
+                _ => new PluginStatusReport(PluginHealth.Unavailable, "Adyen could not be reached or answered with an error."),
+            };
+        }
+
+        var keys = AdyenConfigKeys.For(ConfiguredMode());
+        return Setting(keys.HmacKey) is null
+            ? new PluginStatusReport(PluginHealth.Degraded, "Connected, but the HMAC key of this mode is not set, so webhooks are not verified.")
+            : new PluginStatusReport(PluginHealth.Healthy, "Connected to Adyen.");
     }
 
     /// <inheritdoc/>
@@ -443,73 +491,15 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
             + "refunded yet. Check that the webhook of the merchant account points at this plugin's callback address.");
     }
 
-    /// <summary>
-    /// Called when Adyen does not know a link under the environment of the current mode. If the other mode is set up
-    /// and Adyen knows the link there, the payment was made in the other mode, which is a setup mistake the
-    /// administrator must see, not a payment that never completed. If the other mode is not set up there is nothing to
-    /// look in, so the missing link stays a missing link. Only a missing link under the other environment counts as
-    /// "not there"; any other answer (a refused key, a rate limit, an outage, a timeout) is raised, since the question
-    /// was not answered.
-    /// </summary>
-    /// <param name="linkId">The payment link id.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>A task that completes when the check is done.</returns>
-    /// <exception cref="AdyenRefusalException">The link exists in the other environment.</exception>
-    /// <exception cref="AdyenApiException">
-    /// Adyen refused the look in the other environment for a reason other than a missing link, or could not be reached.
-    /// </exception>
-    private async Task ThrowWhenInTheOtherModeAsync(string linkId, CancellationToken ct)
+    /// <summary>Reads the choices the administrator may have saved for every payment link.</summary>
+    /// <returns>The options; every blank setting keeps Adyen's own default.</returns>
+    private AdyenLinkOptions ReadLinkOptions()
     {
-        var mode = ConfiguredMode();
-        var other = AdyenModes.Opposite(mode);
-        if (!IsSetUp(other))
-        {
-            return;
-        }
-
-        try
-        {
-            await CreateClient(other).GetPaymentLinkAsync(linkId, ct);
-        }
-        catch (AdyenApiException ex) when (ex.HttpStatus == HttpStatusCode.NotFound)
-        {
-            return;
-        }
-
-        throw new AdyenRefusalException(
-            AdyenFailureKind.OtherModeHasPayment,
-            $"Adyen: the payment link exists in {AdyenModes.NameOf(other)} mode, but the plugin is set to "
-            + $"{AdyenModes.NameOf(mode)} mode. Set the '{AdyenConfigKeys.Mode}' setting to match the payment.");
-    }
-
-    /// <summary>
-    /// Tells whether a mode has everything a client needs: a key that can be sent, a merchant account and, for live, a
-    /// valid URL prefix. It reads the settings and refuses nothing, so a look in the other mode never turns a setting
-    /// that is missing there into an error here.
-    /// </summary>
-    /// <param name="mode">The mode.</param>
-    /// <returns><see langword="true"/> when a client can be built for the mode.</returns>
-    private bool IsSetUp(AdyenMode mode)
-    {
-        var keys = AdyenConfigKeys.For(mode);
-        var apiKey = Setting(keys.ApiKey);
-        return apiKey is not null
-            && AdyenApiKeys.IsWellFormed(apiKey)
-            && Setting(keys.MerchantAccount) is not null
-            && (mode == AdyenMode.Test || AdyenUrlPrefixes.IsValid(Setting(AdyenConfigKeys.LiveUrlPrefix)))
-            && !SharesTheKeyWithTheOtherMode(mode, apiKey);
-    }
-
-    /// <summary>
-    /// Tells whether the other mode holds the same API key, which would leave the two environments indistinguishable.
-    /// </summary>
-    /// <param name="mode">The mode whose key is given.</param>
-    /// <param name="apiKey">The API key of that mode; never written to a log or a message.</param>
-    /// <returns><see langword="true"/> when the other mode's key is the same.</returns>
-    private bool SharesTheKeyWithTheOtherMode(AdyenMode mode, string apiKey)
-    {
-        var other = Setting(AdyenConfigKeys.For(AdyenModes.Opposite(mode)).ApiKey);
-        return string.Equals(other, apiKey, StringComparison.Ordinal);
+        return AdyenLinkOptions.FromSettings(
+            Setting(AdyenConfigKeys.LinkExpiryDays),
+            Setting(AdyenConfigKeys.AllowedPaymentMethods),
+            Setting(AdyenConfigKeys.BlockedPaymentMethods),
+            _clock.GetUtcNow());
     }
 
     /// <summary>
@@ -542,7 +532,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
 
         // An Adyen key carries no marker of its environment, so the one thing that can be checked before a call is that
         // the two modes are not given the same key. The message names the settings, never the key.
-        if (SharesTheKeyWithTheOtherMode(mode, apiKey))
+        if (_otherModes.SharesTheKeyWithTheOtherMode(mode, apiKey))
         {
             throw new AdyenRefusalException(
                 AdyenFailureKind.SameKeyForBothModes,
