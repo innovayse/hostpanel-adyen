@@ -11,6 +11,7 @@ public sealed class AdyenCountriesTests
     /// Two ASCII letters are a code, in upper case, with the spaces around them dropped.
     /// </summary>
     /// <param name="country">The code the host sent.</param>
+    /// <param name="expected">The normalized code.</param>
     [Theory]
     [InlineData("AM", "AM")]
     [InlineData("nl", "NL")]
