@@ -21,8 +21,8 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Application;
 /// page; the plugin reads the link when the host asks for the status, expires it while it is unpaid, and refunds the
 /// payment on request. Settlement is the host's polling of <see cref="GetStatusAsync(string, CancellationToken)"/>, which always reads Adyen's own
 /// state. The plugin also answers one webhook route, but only to record the payment reference Adyen reports for a
-/// successful authorisation, because a refund is made against that reference and the Checkout API does not return it
-/// when a link is read. Configured from the admin Integrations page through the <c>integration:adyen:*</c> settings.
+/// successful authorisation. The Checkout API does not return it when a link is read, and it is the transaction id the
+/// host keeps and refunds with, so a paid link is reported paid once its reference is recorded. Configured from the admin Integrations page through the <c>integration:adyen:*</c> settings.
 /// </summary>
 public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlugin, IPluginEndpoints, IPluginStatus
 {
@@ -158,7 +158,10 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
         try
         {
             var link = await CreateClient().GetPaymentLinkAsync(gatewayOrderId, ct);
-            return AdyenPaymentLinkStatusMapper.Map(link, gatewayOrderId, _logger);
+            var paymentReference = AdyenPaymentLinkStatusMapper.IsPaid(link)
+                ? await RecordedReferenceAsync(link, ct)
+                : null;
+            return AdyenPaymentLinkStatusMapper.Map(link, gatewayOrderId, paymentReference, _logger);
         }
         catch (AdyenApiException ex) when (ex.HttpStatus == HttpStatusCode.NotFound)
         {
@@ -235,7 +238,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     /// </remarks>
     public async Task<string> RefundAsync(string gatewayOrderId, long amountMinor, CancellationToken ct)
     {
-        return await RefundCoreAsync(gatewayOrderId, amountMinor, null, 0, ct);
+        return await RefundCoreAsync(gatewayOrderId, amountMinor, null, 0, null, ct);
     }
 
     /// <inheritdoc/>
@@ -260,6 +263,7 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
             instruction.AmountMinor,
             instruction.RefundId,
             instruction.AlreadyRefundedMinor,
+            instruction.TransactionId,
             ct);
     }
 
@@ -386,6 +390,9 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     /// <param name="alreadyRefundedMinor">
     /// What the host has already recorded as refunded through the payment before this refund.
     /// </param>
+    /// <param name="transactionId">
+    /// The transaction id the host kept from the status read, or <see langword="null"/> when it holds none.
+    /// </param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>
     /// Adyen's reference of the refund request; the same one on a repeat under the same host refund id.
@@ -401,7 +408,12 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     /// Adyen refused the refund or could not be reached, or did not accept it.
     /// </exception>
     private async Task<string> RefundCoreAsync(
-        string gatewayOrderId, long amountMinor, string? hostRefundId, long alreadyRefundedMinor, CancellationToken ct)
+        string gatewayOrderId,
+        long amountMinor,
+        string? hostRefundId,
+        long alreadyRefundedMinor,
+        string? transactionId,
+        CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gatewayOrderId);
         RequirePositiveAmount(amountMinor, nameof(amountMinor));
@@ -432,7 +444,8 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
                 "Adyen: the refund would exceed what the payment link was paid for.");
         }
 
-        var paymentReference = await FindPaymentReferenceAsync(link, ct);
+        var paymentReference = ReportedPaymentReference(transactionId, gatewayOrderId)
+            ?? await FindPaymentReferenceAsync(link, ct);
         var key = hostRefundId is null ? AdyenRequestIds.ForRefund() : AdyenRequestIds.ForRefund(hostRefundId);
         var refund = await client.CreateRefundAsync(paymentReference, currency, amountMinor, hostRefundId, key, ct);
         var status = AdyenWire.ReadRefundStatus(refund.Status);
@@ -449,6 +462,34 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     }
 
     /// <summary>
+    /// Picks the payment reference out of the transaction id the host kept. A payment recorded by a plugin version that
+    /// reported the link id as its transaction id, or one the host holds no id for, has none to give.
+    /// </summary>
+    /// <param name="transactionId">The transaction id the host kept, or <see langword="null"/>.</param>
+    /// <param name="gatewayOrderId">The Adyen payment link id.</param>
+    /// <returns>The payment reference, or <see langword="null"/> when the id is blank or is the link id.</returns>
+    private static string? ReportedPaymentReference(string? transactionId, string gatewayOrderId)
+    {
+        return string.IsNullOrWhiteSpace(transactionId)
+            || string.Equals(transactionId, gatewayOrderId, StringComparison.Ordinal)
+            ? null
+            : transactionId;
+    }
+
+    /// <summary>
+    /// Reads the payment reference the webhook recorded for a payment link.
+    /// </summary>
+    /// <param name="link">The payment link.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>
+    /// The payment reference, or <see langword="null"/> when the link carries no merchant reference or none is recorded.
+    /// </returns>
+    private async Task<string?> RecordedReferenceAsync(AdyenPaymentLink link, CancellationToken ct)
+    {
+        return string.IsNullOrWhiteSpace(link.Reference) ? null : await _references.FindAsync(link.Reference, ct);
+    }
+
+    /// <summary>
     /// Reads the payment reference the webhook recorded for a paid payment link.
     /// </summary>
     /// <param name="link">The paid payment link.</param>
@@ -461,17 +502,17 @@ public sealed class AdyenPaymentGateway : PaymentGatewayBase, IPaymentCancelPlug
     /// </exception>
     private async Task<string> FindPaymentReferenceAsync(AdyenPaymentLink link, CancellationToken ct)
     {
+        var recorded = await RecordedReferenceAsync(link, ct);
+        if (!string.IsNullOrWhiteSpace(recorded))
+        {
+            return recorded;
+        }
+
         if (string.IsNullOrWhiteSpace(link.Reference))
         {
             throw new AdyenRefusalException(
                 AdyenFailureKind.LinkWithoutReference,
                 "Adyen: the payment link carries no reference, so its payment cannot be found.");
-        }
-
-        var recorded = await _references.FindAsync(link.Reference, ct);
-        if (!string.IsNullOrWhiteSpace(recorded))
-        {
-            return recorded;
         }
 
         // The link says when it was paid. Past the retention the reference has been removed on purpose, and waiting for

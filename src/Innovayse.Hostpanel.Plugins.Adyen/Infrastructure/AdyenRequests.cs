@@ -33,7 +33,11 @@ internal static class AdyenRequests
     /// <param name="merchantAccount">The merchant account the payment is made for.</param>
     /// <returns>The body.</returns>
     public static AdyenCreateLinkWire CreatePaymentLink(
-        PaymentInstruction instruction, string reference, AdyenCurrency currency, AdyenLinkOptions options, string merchantAccount)
+        PaymentInstruction instruction,
+        string reference,
+        AdyenCurrency currency,
+        AdyenLinkOptions options,
+        string merchantAccount)
     {
         return new AdyenCreateLinkWire(
             AdyenAmountWire.Of(currency.Alpha, instruction.AmountMinor),
@@ -45,7 +49,10 @@ internal static class AdyenRequests
             ShopperEmail(instruction.PayerEmail),
             options.ExpiresAt?.ToString(ExpiryFormat, CultureInfo.InvariantCulture),
             options.AllowedPaymentMethods.Count > 0 ? options.AllowedPaymentMethods : null,
-            options.BlockedPaymentMethods.Count > 0 ? options.BlockedPaymentMethods : null);
+            options.BlockedPaymentMethods.Count > 0 ? options.BlockedPaymentMethods : null,
+            ShopperName(instruction.PayerName),
+            AdyenCountries.Normalize(instruction.BillingCountry),
+            LineItems(instruction.Lines, instruction.AmountMinor));
     }
 
     /// <summary>
@@ -76,11 +83,18 @@ internal static class AdyenRequests
 
     /// <summary>Prepares the payer's e-mail address for Adyen.</summary>
     /// <param name="value">The address the host sent, or <see langword="null"/>.</param>
-    /// <returns>The trimmed address when it has an at sign, no white space and fits Adyen's limit; otherwise <see langword="null"/>, so a malformed address never makes Adyen refuse the link.</returns>
+    /// <returns>
+    /// The trimmed address when it has an at sign, no white space and fits Adyen's limit; otherwise
+    /// <see langword="null"/>, so a malformed address never makes Adyen refuse the link.
+    /// </returns>
     internal static string? ShopperEmail(string? value)
     {
         var email = value?.Trim();
-        return email is { Length: > 0 and <= MaxEmailLength } && email.Contains('@') && !email.Any(char.IsWhiteSpace) ? email : null;
+        return email is { Length: > 0 and <= MaxEmailLength }
+            && email.Contains('@')
+            && !email.Any(char.IsWhiteSpace)
+            ? email
+            : null;
     }
 
     /// <summary>
@@ -93,13 +107,28 @@ internal static class AdyenRequests
         var text = string.IsNullOrWhiteSpace(instruction.Description)
             ? instruction.OrderNumber
             : instruction.Description;
-        if (text.Length <= MaxDescriptionLength)
-        {
-            return text;
-        }
+        return AdyenText.Truncate(text, MaxDescriptionLength);
+    }
 
-        // A cut between the two halves of a surrogate pair would leave a broken character, so the half is dropped too.
-        var cut = text[..MaxDescriptionLength];
-        return char.IsHighSurrogate(cut[^1]) ? cut[..^1] : cut;
+    /// <summary>Builds the name of the payer for Adyen.</summary>
+    /// <param name="fullName">The full name the host sent, or <see langword="null"/>.</param>
+    /// <returns>The first and last name, or <see langword="null"/> when the name does not split into two.</returns>
+    private static AdyenShopperNameWire? ShopperName(string? fullName)
+    {
+        return AdyenShopperName.From(fullName) is { } name
+            ? new AdyenShopperNameWire(name.FirstName, name.LastName)
+            : null;
+    }
+
+    /// <summary>Maps the invoice lines the host sent to the lines of the link body.</summary>
+    /// <param name="lines">The lines the host sent, or <see langword="null"/>.</param>
+    /// <param name="amountMinor">The amount charged, in minor units.</param>
+    /// <returns>The lines, or <see langword="null"/> when the lines cannot be sent as they are.</returns>
+    private static IReadOnlyList<AdyenLineItemWire>? LineItems(
+        IReadOnlyList<PaymentInvoiceLine>? lines, long amountMinor)
+    {
+        return AdyenLineItems.From(lines, amountMinor)
+            ?.Select(line => new AdyenLineItemWire(line.Description, line.Quantity, line.UnitAmountMinor))
+            .ToArray();
     }
 }
