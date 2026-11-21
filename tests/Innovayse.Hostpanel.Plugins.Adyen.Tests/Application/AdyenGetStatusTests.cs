@@ -44,7 +44,8 @@ public sealed class AdyenGetStatusTests
     }
 
     /// <summary>
-    /// A completed or paid link is paid, with the link id, the amount and the numeric currency.
+    /// A completed or paid link whose payment reference the webhook recorded is paid, with that reference as the
+    /// transaction id, the amount and the numeric currency.
     /// </summary>
     /// <param name="status">The Adyen status word.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
@@ -54,13 +55,36 @@ public sealed class AdyenGetStatusTests
     public async Task GetStatusAsync_ACompletedLink_IsPaidWithTheAmountAndTheCurrency(string status)
     {
         var harness = HarnessAnswering(AdyenSamples.Link(status));
+        await harness.RecordPaymentReferenceAsync();
+
+        var result = await ReadAsync(harness);
+
+        Assert.Equal(GatewayPaymentState.Paid, result.State);
+        Assert.Equal(AdyenSamples.PspReference, result.TransactionId);
+        Assert.Equal(1050, result.AmountMinor);
+        Assert.Equal("978", result.Currency);
+        Assert.Equal(status, result.RawStatus);
+        Assert.Empty(harness.Logger.Entries);
+    }
+
+    /// <summary>
+    /// A completed link whose payment reference the webhook has not recorded is still paid, with the link id as the
+    /// transaction id and no warning, so an install without the webhook settles as before.
+    /// </summary>
+    /// <param name="status">The Adyen status word.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("paid")]
+    public async Task GetStatusAsync_ACompletedLinkWithoutARecordedReference_IsPaidWithTheLinkId(string status)
+    {
+        var harness = HarnessAnswering(AdyenSamples.Link(status));
 
         var result = await ReadAsync(harness);
 
         Assert.Equal(GatewayPaymentState.Paid, result.State);
         Assert.Equal(AdyenSamples.LinkId, result.TransactionId);
         Assert.Equal(1050, result.AmountMinor);
-        Assert.Equal("978", result.Currency);
         Assert.Equal(status, result.RawStatus);
         Assert.Empty(harness.Logger.Entries);
     }
@@ -73,6 +97,7 @@ public sealed class AdyenGetStatusTests
     public async Task GetStatusAsync_AZeroDecimalCurrency_IsReportedAsIs()
     {
         var harness = HarnessAnswering(AdyenSamples.Link(amountJson: "1500", currency: "JPY"));
+        await harness.RecordPaymentReferenceAsync();
 
         var result = await ReadAsync(harness);
 
@@ -88,6 +113,7 @@ public sealed class AdyenGetStatusTests
     public async Task GetStatusAsync_TheLargestAmount_IsReportedExactly()
     {
         var harness = HarnessAnswering(AdyenSamples.Link(amountJson: "9223372036854775807"));
+        await harness.RecordPaymentReferenceAsync();
 
         var result = await ReadAsync(harness);
 

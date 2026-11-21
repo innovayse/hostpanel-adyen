@@ -1,3 +1,4 @@
+using System.Net;
 using Innovayse.Hostpanel.Plugins.Adyen.Application;
 using Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Configuration;
 using Microsoft.Extensions.Configuration;
@@ -105,6 +106,17 @@ internal sealed class GatewayHarness
     /// Gets the gateway under test.
     /// </summary>
     public AdyenPaymentGateway Gateway { get; }
+
+    /// <summary>
+    /// Records the payment reference of the sample payment, the way the webhook does.
+    /// </summary>
+    /// <returns>A task that completes when it is recorded.</returns>
+    public async Task RecordPaymentReferenceAsync()
+    {
+        var delivery = AdyenSamples.Delivery(AdyenSamples.Notification());
+        var reply = await Gateway.HandleAsync(delivery, CancellationToken.None);
+        Assert.Equal((int)HttpStatusCode.OK, reply.Status);
+    }
 
     /// <summary>
     /// Builds a set of overrides that is <see cref="LiveSettings"/> plus some more.

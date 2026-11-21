@@ -28,25 +28,13 @@ public sealed class AdyenRefundTests
         var harness = new GatewayHarness();
         if (recordReference)
         {
-            await RecordAsync(harness);
+            await harness.RecordPaymentReferenceAsync();
         }
 
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, AdyenSamples.Link(status));
         harness.Handler.Reply(
             HttpMethod.Post, AdyenSamples.TestRefundsPath, HttpStatusCode.Created, AdyenSamples.Refund());
         return harness;
-    }
-
-    /// <summary>
-    /// Records the payment reference of the sample payment, the way the webhook does.
-    /// </summary>
-    /// <param name="harness">The harness.</param>
-    /// <returns>A task that completes when it is recorded.</returns>
-    private static async Task RecordAsync(GatewayHarness harness)
-    {
-        var delivery = AdyenSamples.Delivery(AdyenSamples.Notification());
-        var reply = await harness.Gateway.HandleAsync(delivery, CancellationToken.None);
-        Assert.Equal((int)HttpStatusCode.OK, reply.Status);
     }
 
     /// <summary>
@@ -93,6 +81,62 @@ public sealed class AdyenRefundTests
         Assert.Equal(GatewayHarness.TestMerchantAccount, body.RootElement.GetProperty("merchantAccount").GetString());
         Assert.Equal(AdyenSamples.HostRefundId, body.RootElement.GetProperty("reference").GetString());
         Assert.Empty(harness.Logger.Entries);
+    }
+
+    /// <summary>
+    /// A transaction id the host kept is the payment reference: the refund is made against it with no payment
+    /// reference recorded by the webhook.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RefundAsync_ATransactionIdFromTheHost_IsTheReferenceRefundedWithoutTheStore()
+    {
+        var harness = await PaidHarnessAsync(recordReference: false);
+
+        var reference = await harness.Gateway.RefundAsync(
+            Refund() with { TransactionId = AdyenSamples.PspReference }, CancellationToken.None);
+
+        Assert.Equal(AdyenSamples.RefundReference, reference);
+        Assert.Equal(1, RefundPosts(harness));
+    }
+
+    /// <summary>
+    /// A transaction id that is the link id, as plugin versions before this one reported it, or a blank one, is not a
+    /// payment reference: the refund falls back to the reference the webhook recorded.
+    /// </summary>
+    /// <param name="transactionId">The transaction id the host passes.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData(AdyenSamples.LinkId)]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData(null)]
+    public async Task RefundAsync_ALinkIdOrBlankTransactionId_FallsBackToTheRecordedReference(string? transactionId)
+    {
+        var harness = await PaidHarnessAsync();
+
+        var reference = await harness.Gateway.RefundAsync(
+            Refund() with { TransactionId = transactionId }, CancellationToken.None);
+
+        Assert.Equal(AdyenSamples.RefundReference, reference);
+        Assert.Equal(1, RefundPosts(harness));
+    }
+
+    /// <summary>
+    /// A link id or a blank transaction id with nothing recorded is raised as before, and nothing is sent to refund.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task RefundAsync_ALinkIdAsTransactionIdAndNothingRecorded_IsRaised()
+    {
+        var harness = await PaidHarnessAsync(recordReference: false);
+
+        var error = await Assert.ThrowsAsync<AdyenRefusalException>(
+            () => harness.Gateway.RefundAsync(
+                Refund() with { TransactionId = AdyenSamples.LinkId }, CancellationToken.None));
+
+        Assert.Equal(AdyenFailureKind.PaymentReferenceMissing, error.Kind);
+        Assert.Equal(0, RefundPosts(harness));
     }
 
     /// <summary>
@@ -221,7 +265,7 @@ public sealed class AdyenRefundTests
     public async Task RefundAsync_APaymentWhoseReferenceHasAgedOut_IsRefusedWithItsOwnKindAndMessage()
     {
         var harness = new GatewayHarness();
-        await RecordAsync(harness);
+        await harness.RecordPaymentReferenceAsync();
         harness.Clock.Advance(AdyenPaymentReferenceStore.Retention + TimeSpan.FromDays(1));
         var later = AdyenSamples.Notification(
             reference: AdyenPaymentReferences.ForOrder("INV-LATER"), psp: "8816000000000099");
@@ -298,7 +342,7 @@ public sealed class AdyenRefundTests
         string id, string amountJson, string currency, string kind)
     {
         var harness = new GatewayHarness();
-        await RecordAsync(harness);
+        await harness.RecordPaymentReferenceAsync();
         harness.Handler.Reply(
             HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, AdyenSamples.Link(
                 id: id, amountJson: amountJson, currency: currency));
@@ -371,7 +415,7 @@ public sealed class AdyenRefundTests
         string status, string paymentReference, string refundReference, string logged)
     {
         var harness = new GatewayHarness();
-        await RecordAsync(harness);
+        await harness.RecordPaymentReferenceAsync();
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, AdyenSamples.Link());
         harness.Handler.Reply(
             HttpMethod.Post,
@@ -396,7 +440,7 @@ public sealed class AdyenRefundTests
     public async Task RefundAsync_AnUnprocessableAnswer_IsRaisedWithoutTheBody()
     {
         var harness = new GatewayHarness();
-        await RecordAsync(harness);
+        await harness.RecordPaymentReferenceAsync();
         harness.Handler.Reply(HttpMethod.Get, AdyenSamples.TestLinkPath, HttpStatusCode.OK, AdyenSamples.Link());
         harness.Handler.Reply(
             HttpMethod.Post, AdyenSamples.TestRefundsPath, HttpStatusCode.UnprocessableEntity, AdyenSamples.Error(

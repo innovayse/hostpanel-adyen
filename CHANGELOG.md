@@ -4,6 +4,23 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the plugin follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0]
+
+### Changed
+
+- A paid link is now reported `Paid` with the payment reference (`pspReference`) the webhook recorded as its transaction id, so the host keeps it and passes it back on a refund (`RefundInstruction.TransactionId`, SDK 3.11.0). A link whose reference is not recorded is still `Paid`, with the link id as before, so an install without the webhook settles as it did. The transaction id of a payment therefore moves from the link id to the `pspReference` once the webhook records it. The webhook only improves refunds. The refund no longer waits for the plugin store when the host holds the reference. This needs host 0.8.0, which is the new `minHostVersion`.
+- A refund whose transaction id is blank or is the link id, which is what payments recorded by 1.2.0 and earlier hold, still reads the payment reference from the plugin store as before.
+- TODO for a later release: when no payment recorded by 1.2.0 or earlier can still be refunded, remove the payment reference store fallback, the `PaymentReferenceExpired` and `PaymentReferenceMissing` failures and the 120 day retention.
+
+### Added
+
+- The payer's name is sent as `shopperName` (first word as first name, the rest as last name; not sent for a blank or single word name), the billing country as `countryCode` (two letters only), and the invoice lines as `lineItems` when every line is whole and valid and the lines add up to the amount charged.
+
+### Not done
+
+- Asking the host to read an order when the webhook arrives (`RequestOrderReadAsync`): it needs the link id in the notification, and Adyen's documentation does not confirm that the metadata of a payment link comes back in it.
+- Stored payment methods, `shopperReference`, the due date as link expiry and the phone number: not confirmed in Adyen's documentation, or they need the stored payment method work.
+
 ## [1.2.0]
 
 ### Changed

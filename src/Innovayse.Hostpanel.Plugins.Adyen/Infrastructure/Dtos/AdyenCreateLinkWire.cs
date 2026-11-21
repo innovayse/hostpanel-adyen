@@ -16,6 +16,9 @@ namespace Innovayse.Hostpanel.Plugins.Adyen.Infrastructure.Dtos;
 /// <param name="ExpiresAt">When the link stops working, as an ISO 8601 moment; left out to keep Adyen's default of 24 hours.</param>
 /// <param name="AllowedPaymentMethods">The payment method types to offer and no others; left out for every method of the account.</param>
 /// <param name="BlockedPaymentMethods">The payment method types never to offer; left out for none.</param>
+/// <param name="ShopperName">The payer's name, which some payment methods require; left out when the host sent none that splits into two names.</param>
+/// <param name="CountryCode">The payer's two-letter country, which decides the methods Adyen offers; left out when the host sent none.</param>
+/// <param name="LineItems">The invoice lines; left out unless every line is whole and together they add up to the amount.</param>
 internal sealed record AdyenCreateLinkWire(
     [property: JsonPropertyName("amount")] AdyenAmountWire Amount,
     [property: JsonPropertyName("merchantAccount")] string MerchantAccount,
@@ -36,4 +39,13 @@ internal sealed record AdyenCreateLinkWire(
     IReadOnlyList<string>? AllowedPaymentMethods,
     [property: JsonPropertyName("blockedPaymentMethods")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<string>? BlockedPaymentMethods);
+    IReadOnlyList<string>? BlockedPaymentMethods,
+    [property: JsonPropertyName("shopperName")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    AdyenShopperNameWire? ShopperName,
+    [property: JsonPropertyName("countryCode")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? CountryCode,
+    [property: JsonPropertyName("lineItems")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<AdyenLineItemWire>? LineItems);

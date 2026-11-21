@@ -128,6 +128,55 @@ public sealed class AdyenApiClientTests
     }
 
     /// <summary>
+    /// The payer's name, country and invoice lines go into the body when the host knows them.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task CreatePaymentLinkAsync_AKnownPayer_SendsTheNameTheCountryAndTheLines()
+    {
+        _handler.Reply(
+            HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
+        var instruction = AdyenSamples.Instruction(amountMinor: 1050) with
+        {
+            PayerName = "Ada Lovelace",
+            BillingCountry = "nl",
+            Lines = [new PaymentInvoiceLine("Hosting plan", 1m, 1050)],
+        };
+
+        await CreateAsync(TestClient(), instruction);
+
+        using var body = JsonDocument.Parse(Assert.Single(_handler.Requests).Body);
+        var root = body.RootElement;
+        Assert.Equal("Ada", root.GetProperty("shopperName").GetProperty("firstName").GetString());
+        Assert.Equal("Lovelace", root.GetProperty("shopperName").GetProperty("lastName").GetString());
+        Assert.Equal("NL", root.GetProperty("countryCode").GetString());
+        var line = Assert.Single(root.GetProperty("lineItems").EnumerateArray());
+        Assert.Equal("Hosting plan", line.GetProperty("description").GetString());
+        Assert.Equal(1, line.GetProperty("quantity").GetInt32());
+        Assert.Equal(1050, line.GetProperty("amountIncludingTax").GetInt64());
+    }
+
+    /// <summary>
+    /// A payer the host knows nothing about, or only a one word name and a malformed country, sends none of the three
+    /// fields.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task CreatePaymentLinkAsync_AnUnknownPayer_SendsNoNameNoCountryAndNoLines()
+    {
+        _handler.Reply(
+            HttpMethod.Post, AdyenSamples.TestLinksPath, HttpStatusCode.Created, AdyenSamples.Link("active"));
+        var instruction = AdyenSamples.Instruction() with { PayerName = "Madonna", BillingCountry = "ARM" };
+
+        await CreateAsync(TestClient(), instruction);
+
+        using var body = JsonDocument.Parse(Assert.Single(_handler.Requests).Body);
+        Assert.False(body.RootElement.TryGetProperty("shopperName", out _));
+        Assert.False(body.RootElement.TryGetProperty("countryCode", out _));
+        Assert.False(body.RootElement.TryGetProperty("lineItems", out _));
+    }
+
+    /// <summary>
     /// Live mode calls the live host built from the prefix, on the live path, with the live key.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
