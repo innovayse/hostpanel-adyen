@@ -10,7 +10,7 @@
 A payment gateway plugin for [Hostpanel](https://github.com/innovayse/hostpanel), owned and published by Innovayse. Clients pay an invoice on Adyen's hosted payment page, where Adyen offers the payment methods enabled on the merchant account; the plugin reports the payment's state to the host, expires an unpaid payment link on request and refunds a paid payment. It is an external plugin: a separate .NET class library that references only the published `Hostpanel.Sdk` package.
 
 - Plugin id: `adyen`, type `Payment`, manifest version 2.
-- SDK: `Hostpanel.Sdk` **3.7.0** from nuget.org, pinned in `Directory.Packages.props`.
+- SDK: `Hostpanel.Sdk` **3.11.0** from nuget.org, pinned in `Directory.Packages.props`.
 - Target: `net8.0`.
 - API: Adyen Checkout API v71, Pay by Link (payment links) and payment modifications, authenticated with the `X-API-Key` header.
 - License: proprietary, all rights reserved by Innovayse (see `LICENSE`).
