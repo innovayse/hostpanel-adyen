@@ -112,7 +112,7 @@ The cover and three screenshots are in `screenshots/` (1600 by 1000, WebP) and s
 
 ## Brand assets
 
-The plugin icon, the cover and the screenshots show the official Adyen logo, unaltered. The icon is the file the press kit shows as "Adyen logo on white background", byte for byte, with only `role="img"` added to the root and a `<title>` element as its first child. The design sources in `design/` use the path data of the logo in its green, character for character, as one path inside a group whose `transform` only sets the position and size; the cover and the screenshots are rendered from them at 1600 by 1000. `BrandAssetsTests` pins the path data. The press kit is at https://www.adyen.com/press-and-media/presskit. The Adyen name and logo belong to Adyen N.V. and are used here only to identify the service this plugin connects to; they are not licensed under this repository's license.
+The plugin icon is Adyen's official square app icon, the green mark from the Adyen website, with only `role="img"` added to the root and a `<title>` element as its first child. The cover and the screenshots show the official Adyen logo, unaltered, which the press kit shows as "Adyen logo on white background". The design sources in `design/` use the path data of the logo in its green, character for character, as one path inside a group whose `transform` only sets the position and size; the cover and the screenshots are rendered from them at 1600 by 1000. `BrandAssetsTests` pins the path data. The press kit is at https://www.adyen.com/press-and-media/presskit. The Adyen name and logo belong to Adyen N.V. and are used here only to identify the service this plugin connects to; they are not licensed under this repository's license.
 
 ## Development
 
