@@ -4,9 +4,10 @@ using Innovayse.Hostpanel.Plugins.Adyen.Tests.Support;
 namespace Innovayse.Hostpanel.Plugins.Adyen.Tests;
 
 /// <summary>
-/// The Adyen logo in the icon and in the design sources is the official one, with the path data untouched. The data
-/// below is the path of Adyen's press kit file "Adyen logo on white background"
-/// (https://www.adyen.com/press-and-media/presskit), written here in pieces only so that no line is too long.
+/// The plugin icon is Adyen's official square app icon and the logo in the design sources is the official wordmark,
+/// each with its path data untouched. The wordmark data below is the path of Adyen's press kit file "Adyen logo on
+/// white background" (https://www.adyen.com/press-and-media/presskit), written here in pieces only so that no line is
+/// too long.
 /// </summary>
 public sealed class BrandAssetsTests
 {
@@ -16,14 +17,10 @@ public sealed class BrandAssetsTests
     private const string LogoFill = "#00D16A";
 
     /// <summary>
-    /// The fill of the background in the press kit file.
+    /// The path data of the official app icon, character for character: the square mark with its rounded corner.
     /// </summary>
-    private const string BackgroundFill = "#EFEEED";
-
-    /// <summary>
-    /// The path data of the background in the press kit file.
-    /// </summary>
-    private const string BackgroundPath = "M0 0H368V190H0z";
+    private const string OfficialIconPath = "M0 0H426.667C473.813 0 512 38.1867 512 85.3333V512H85.3333"
+        + "C38.1867 512 0 473.813 0 426.667V213.333H213.333V384H298.667V128H0V0Z";
 
     /// <summary>
     /// The names of the design sources, which place the logo.
@@ -66,23 +63,25 @@ public sealed class BrandAssetsTests
     }
 
     /// <summary>
-    /// The icon is the official file with only <c>role="img"</c> and a title added: the same root attributes, the same
-    /// background path, the same logo path data.
+    /// The icon is the official square app icon (512 by 512, one path) with only <c>role="img"</c> and a title added:
+    /// the same root attributes, the same path data, no wide wordmark.
     /// </summary>
     [Fact]
-    public void Icon_TheFile_IsTheOfficialLogoWithOnlyARoleAndATitleAdded()
+    public void Icon_TheFile_IsTheOfficialSquareAppIconWithOnlyARoleAndATitleAdded()
     {
         var iconPath = RepositoryFiles.ProjectPath("assets", "icon.svg");
         var root = XDocument.Load(iconPath).Root
             ?? throw new InvalidOperationException("The icon has no root.");
 
         Assert.Equal(
-            new[] { "fill=none", "role=img", "viewBox=0 0 368 190", "xmlns=http://www.w3.org/2000/svg" },
+            new[]
+            {
+                "fill=none", "height=512", "role=img", "viewBox=0 0 512 512", "width=512",
+                "xmlns=http://www.w3.org/2000/svg",
+            },
             root.Attributes().Select(attribute => $"{attribute.Name.LocalName}={attribute.Value}").Order().ToArray());
-        Assert.Equal(new[] { "title", "path", "path" }, root.Elements().Select(e => e.Name.LocalName).ToArray());
-        var background = root.Elements().Single(e => e.Attribute("fill")?.Value == BackgroundFill);
-        Assert.Equal(BackgroundPath, background.Attribute("d")?.Value);
-        Assert.Equal(OfficialLogoPath, Assert.Single(PathsFilled(iconPath, LogoFill)));
+        Assert.Equal(new[] { "title", "path" }, root.Elements().Select(e => e.Name.LocalName).ToArray());
+        Assert.Equal(OfficialIconPath, Assert.Single(PathsFilled(iconPath, LogoFill)));
     }
 
     /// <summary>
