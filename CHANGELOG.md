@@ -9,6 +9,7 @@ All notable changes to this plugin are documented here. The format follows
 ### Changed
 
 - Built on Hostpanel.Sdk 3.19.0; minHostVersion 0.12.0.
+- Docs: the README states why the plugin uses Pay by Link and not the Checkout Sessions flow.
 
 ## [1.3.2]
 
