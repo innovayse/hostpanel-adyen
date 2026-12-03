@@ -4,6 +4,13 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the plugin follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0]
+
+### Changed
+
+- Built on Hostpanel.Sdk 3.19.0; minHostVersion 0.12.0.
+- Docs: the README states why the plugin uses Pay by Link and not the Checkout Sessions flow.
+
 ## [1.3.2]
 
 ### Fixed

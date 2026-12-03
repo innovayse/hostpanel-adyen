@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Innovayse.Hostpanel.Plugins.Adyen</AssemblyName>
     <RootNamespace>Innovayse.Hostpanel.Plugins.Adyen</RootNamespace>
-    <Version>1.3.2</Version>
+    <Version>1.4.0</Version>
     <Description>Adyen payment gateway plugin for Hostpanel: Pay by Link checkout, refunds and cancellation.</Description>
   </PropertyGroup>
 

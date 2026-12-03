@@ -64,6 +64,7 @@ public sealed class PluginManifestTests
         Assert.Equal(AdyenPaymentGateway.PluginId, manifest.Id);
         Assert.Matches("^[a-z0-9-]{1,64}$", manifest.Id);
         Assert.Equal("1.0", manifest.SdkVersion);
+        Assert.Equal("3.19.0", manifest.SdkPackageVersion);
         Assert.True(manifest.ShowInIntegrations);
     }
 
