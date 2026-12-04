@@ -1,0 +1,4 @@
+# gitleaks false positives, reviewed: test fixtures with synthetic or documented sample values, PEM marker strings, format samples and character alphabets. No live credential.
+7522caa74f1d547f8974921444b5f92e5da30a15:tests/Innovayse.Hostpanel.Plugins.Adyen.Tests/Domain/AdyenWebhookSignatureTests.cs:generic-api-key:14
+bf357b9579d6579e0aa533d2bd81a97a89378cc6:tests/Innovayse.Hostpanel.Plugins.Adyen.Tests/Support/GatewayHarness.cs:generic-api-key:23
+bf357b9579d6579e0aa533d2bd81a97a89378cc6:tests/Innovayse.Hostpanel.Plugins.Adyen.Tests/Support/GatewayHarness.cs:generic-api-key:26
